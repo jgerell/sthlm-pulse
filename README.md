@@ -2,7 +2,13 @@
 
 An animated map of Stockholm's public transport. Every metro, commuter train,
 tram, bus and ferry in SL's network is a moving dot, from the first departure
-of the day to the last.
+of the day to the last, together with the regional trains, ships and road
+ferries around them.
+
+**Live:** [http://9.205.248.168](http://9.205.248.168)
+
+Built with TypeScript, Node, MapLibre GL and deck.gl, on open data from
+Trafiklab, Trafikverket and AISStream. Deployed with Docker and Caddy.
 
 ![Morning rush hour in central Stockholm, played at 90 times real speed](docs/demo.gif)
 
@@ -31,7 +37,7 @@ of the day to the last.
   station and line, and how much of the traffic is on time right now.
 - **Themes.** Dark, light and neon, or follow the system setting.
 
-![The map at 08:00 on a weekday with the sidebar and time controls](docs/screenshot.png)
+![The live map on a Saturday morning, with the sidebar and time controls](docs/screenshot.png)
 
 ## How it works
 
@@ -44,9 +50,21 @@ The server downloads SL's GTFS data once a day, builds the day's network and
 serves it to the browser in compact form. The browser loads trips an hour at a
 time and animates them with deck.gl on a MapLibre map.
 
+Traffic outside SL comes from other sources:
+
+- **Regional trains and ships** are placed by GPS (Trafikverket's train
+  positions and AIS). Positions arrive every few seconds to minutes, so the map
+  draws them 30 seconds behind real time and moves them between real fixes on
+  curves that follow each fix's bearing. They have no timetable here, so they
+  only show in live mode.
+- **Road ferries** run to Trafikverket's timetable. Trafikverket publishes the
+  departures but not where the routes go, so the routes come from
+  OpenStreetMap.
+
 ```
 apps/
-  server/   Node + TypeScript: GTFS download, network builder, realtime feeds, HTTP API
+  server/   Node + TypeScript: GTFS download, network builder, realtime feeds,
+            train and ship positions, road ferries, HTTP API
   web/      Vite + TypeScript: the map, MapLibre + deck.gl
 ```
 
@@ -94,8 +112,8 @@ The server needs about 500 MB of memory.
 
 ## API quotas
 
-Trafiklab's free Bronze level allows 60 static downloads per 30 days and about
-1 000 realtime requests per day. The server downloads the timetable at most
+Trafiklab's free Bronze level allows 50 static downloads a month and about
+1 000 realtime requests a day. The server downloads the timetable at most
 once a day and only polls the realtime feeds while someone has the site open:
 delays at most every 2 minutes and disruptions at most every 15 minutes.
 Browsers never talk to Trafiklab directly.
