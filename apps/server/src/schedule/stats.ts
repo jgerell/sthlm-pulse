@@ -1,6 +1,6 @@
 // Facts about the day's timetable, shown as "Idag i siffror". Computed once per
 // network, since the timetable doesn't change during the day.
-import type { Network } from "./network.js";
+import type { Mode, Network } from "./network.js";
 
 const DAY = 86_400;
 
@@ -11,10 +11,17 @@ export interface DailyStats {
   distanceKm: number;
   /** When the most vehicles are on the road at once. */
   peak: { time: number; vehicles: number };
-  busiestStation: { name: string; vehicles: number };
+  busiestStation: { id: number; name: string; vehicles: number };
   busiestLine: { route: number; trips: number };
   longestTrip: { route: number; headsign: string; from: string; minutes: number };
+  /** The first metro and the first boat of the morning, for the day replay. */
+  firsts: { mode: Mode; time: number; from: string; headsign: string }[];
 }
+
+const MORNING_START = 3.5 * 3600;
+const MORNING_END = 9 * 3600;
+// A mode has slept if none of its vehicles were out for this long before the first.
+const QUIET_S = 30 * 60;
 
 export function dailyStats(network: Network): DailyStats {
   const today = network.trips.filter((t) => t.startDate === network.serviceDate);
@@ -57,11 +64,20 @@ export function dailyStats(network: Network): DailyStats {
   }
   const busiest = perStation.reduce((best, n, i) => (n > perStation[best]! ? i : best), 0);
 
+  // On weekend nights the metro never stops, and then there is no first one.
+  const firsts = (["metro", "ferry"] as const).flatMap((mode) => {
+    const ofMode = network.trips.filter((t) => network.routes[t.route]!.mode === mode);
+    const first = ofMode.find((t) => t.start >= MORNING_START && t.start < MORNING_END);
+    if (!first || ofMode.some((t) => t.start < first.start && t.end > first.start - QUIET_S)) return [];
+    const from = network.stations[first.calls[0]!]?.name ?? "";
+    return [{ mode, time: first.start, from, headsign: first.headsign }];
+  });
+
   return {
     trips: today.length,
     distanceKm: Math.round(meters / 1000),
     peak,
-    busiestStation: { name: network.stations[busiest]!.name, vehicles: perStation[busiest]! },
+    busiestStation: { id: busiest, name: network.stations[busiest]!.name, vehicles: perStation[busiest]! },
     busiestLine: { route: busiestRoute, trips: busiestCount },
     longestTrip: {
       route: longest.route,
@@ -69,5 +85,6 @@ export function dailyStats(network: Network): DailyStats {
       from: network.stations[longest.calls[0]!]?.name ?? "",
       minutes: Math.round((longest.end - longest.start) / 60),
     },
+    firsts,
   };
 }

@@ -95,7 +95,7 @@ export function startHttpServer(getNetwork: () => Network, port: number, webDir:
             canceled: rt ? [...rt.canceled] : [],
             onTimeShare: rt?.onTimeShare ?? null,
             latest: latest
-              ? { route: latest.route, headsign: latest.headsign, delay: rt!.latest!.delay }
+              ? { trip: rt!.latest!.trip, route: latest.route, headsign: latest.headsign, delay: rt!.latest!.delay }
               : null,
           };
           sendGzippedJson(res, gzipSync(JSON.stringify(body)), "no-cache");

@@ -4,6 +4,7 @@
 import GtfsRealtimeBindings from "gtfs-realtime-bindings";
 import type { Network } from "../schedule/network.js";
 import { cachedFeed } from "./feeds.js";
+import { stockholmTime } from "./service.js";
 
 // At most 720 requests a day; see feeds.ts for the quota.
 const tripUpdates = cachedFeed("TripUpdates", 120_000);
@@ -73,8 +74,14 @@ function parseDelays(buffer: Buffer, network: Network): Delays {
 
   let onTime = 0;
   let latest: Delays["latest"] = null;
+  const { serviceDate, seconds } = stockholmTime(new Date());
+  // Past midnight the network is yesterday's until the new one is built.
+  const now = serviceDate === network.serviceDate ? seconds : seconds + 86_400;
   for (const [trip, delay] of delays) {
     if (Math.abs(delay) <= ON_TIME_S) onTime++;
+    // Only vehicles that are out: the feed also has late trips yet to start.
+    const { start, end } = network.trips[trip]!;
+    if (now < start + delay || now > end + delay) continue;
     if (!latest || delay > latest.delay) latest = { trip, delay };
   }
   return {

@@ -1,20 +1,23 @@
 // Vehicles placed by GPS rather than the timetable (regional and long-distance
-// trains so far). Positions arrive every 10-15 s and some way behind, so the map
+// trains, and large ships). Positions arrive every 10-15 s and some way behind, so the map
 // shows these vehicles a little in the past and moves them between real fixes:
 // they always follow the track instead of guessing ahead and correcting. Between
 // two fixes the path curves along the bearings measured at each end, so
 // a train follows a bend instead of cutting a straight chord across it.
 import type { LiveVehicle } from "./api";
+import { cardHeader, followButton } from "./card";
 import { escapeHtml } from "./format";
 import { REGIONAL_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
 
 /** How far behind real time GPS vehicles are drawn, so the next fix is usually in. */
-export const LIVE_LAG_S = 30;
+const LIVE_LAG_S = 30;
 // Fixes kept per vehicle, for the trail.
 const HISTORY_S = 600;
 // Points drawn per stretch between two fixes.
 const SEGMENT_STEPS = 8;
 const M_PER_DEG_LAT = 111_320;
+// Fixes older than this are said to be old in the card.
+const STALE_S = 90;
 // Timestamps are relative to page load: deck.gl keeps them as 32-bit floats,
 // which can't hold Unix seconds precisely.
 const BASE = Math.floor(Date.now() / 1000);
@@ -132,29 +135,25 @@ function curve(a: Fix, b: Fix, f: number): [number, number] {
 }
 
 /** The info card for a clicked train or ship. */
-export function liveCardHtml(v: LiveVehicle, badge: string, close: string): string {
+export function liveCardHtml(v: LiveVehicle, badge: string, following: boolean): string {
   const age = Math.max(0, Math.round(Date.now() / 1000 - v.time));
   const ship = v.kind === "ship";
+  const noun = ship ? "fartyget" : "tåget";
   const subtitle = ship
-    ? [v.operator, v.length ? `${v.length} m` : "", v.to ? `mot ${escapeHtml(v.to)}` : ""].filter(Boolean).join(" · ")
+    ? [v.operator, v.length ? `${v.length} m` : "", v.to ? `mot ${escapeHtml(v.to)}` : ""].filter(Boolean).join(", ")
     : v.from && v.to ? `${escapeHtml(v.from)} → ${escapeHtml(v.to)}` : "Okänd sträcka";
   // Ships' speed is given in knots, as at sea.
   const speed = v.speed === null
     ? "Hastighet okänd"
     : ship ? `<strong>${(v.speed / 1.852).toFixed(1).replace(".", ",")} knop</strong>` : `<strong>${Math.round(v.speed)} km/h</strong>`;
-  return `<header class="vehicle__header">
-      <span class="vehicle__badge live__badge" style="${badge}">${ship ? SHIP_PICTOGRAM : REGIONAL_PICTOGRAM}</span>
-      <div class="vehicle__title">
-        <div class="vehicle__dest">${escapeHtml(v.name)}</div>
-        <div class="vehicle__mode">${subtitle}</div>
-      </div>
-      ${close}
-    </header>
-    <div class="vehicle__status">
-      ${speed}
-      <span class="vehicle__eta">${ship ? "AIS" : "GPS"} ${age < 60 ? `${age} s` : `${Math.round(age / 60)} min`} sedan</span>
-    </div>
-    <footer class="vehicle__foot">
-      Position från ${ship ? "AISStream" : "Trafikverket"}, visad ${LIVE_LAG_S} s i efterhand · syns bara i live-läge
-    </footer>`;
+  const source = ship ? "AISStream" : "Trafikverket";
+  // An old position means no contact, not a vehicle standing where it's drawn.
+  const note = age < STALE_S
+    ? `Position från ${source}, bara i live-läge.`
+    : `Ingen ny position från ${source} på ${Math.round(age / 60)} min. ${ship ? "Fartyget" : "Tåget"} visas där det var då.`;
+  const icon = `<span class="vehicle__badge live__badge" style="${badge}">${ship ? SHIP_PICTOGRAM : REGIONAL_PICTOGRAM}</span>`;
+  return `${cardHeader(icon, v.name, subtitle)}
+    <div class="vehicle__status">${speed}</div>
+    ${followButton(following, noun)}
+    <footer class="vehicle__foot">${note}</footer>`;
 }

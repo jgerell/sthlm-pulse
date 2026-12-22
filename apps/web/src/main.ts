@@ -35,11 +35,15 @@ import {
   type Theme,
   type ThemeChoice,
 } from "./palette";
-import { cardAlertsHtml, statsHtml, warningTooltipHtml } from "./info";
+import { ABOUT_HTML, CARD_ERROR, cardHeader, followButton } from "./card";
+import { cardAlertsHtml, statsHtml, warningTooltipHtml, type StatTarget } from "./info";
+import { morph } from "./morph";
+import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from "./replay";
+import { buildIndex, setupSearch, type SearchHit } from "./search";
 import { buildFerryTrips, ferryCardHtml, type FerryTrip } from "./ferries";
 import { advanceTracks, liveCardHtml, liveTime, tracks, updateTracks, type LiveTrack } from "./live";
 import { PICTOGRAMS, REGIONAL_PICTOGRAM, ROAD_FERRY_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
-import { stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
+import { STATION_ICON as STATION_BADGE, stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
 import { applyDelay, buildAnimatedTrip, positionAt, type AnimatedTrip } from "./trips";
 
 const CHUNK_S = 3600;
@@ -50,10 +54,9 @@ const PLAY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v1
 // Delays are cheap to fetch from our server, which itself polls SL every 2 min.
 const DELAYS_POLL_MS = 60_000;
 // Load trips that ended this long ago by the timetable, in case they're running late.
-const DELAY_LOOKBACK_S = 15 * 60;
+const DELAY_LOOKBACK_S = 90 * 60;
 // Our server refreshes alerts from SL every 15 min at most.
 const ALERTS_POLL_MS = 5 * 60_000;
-const CARD_ALERTS_SHOWN = 3;
 // The server asks Trafikverket at most every 10 s, so asking it more often gains nothing.
 const LIVE_POLL_MS = 10_000;
 const FERRIES_POLL_MS = 30 * 60_000;
@@ -66,9 +69,19 @@ const STATIONS_STORAGE_KEY = "sthlm-pulse:stations";
 const PLAYER_STORAGE_KEY = "sthlm-pulse:player";
 const WARNINGS_STORAGE_KEY = "sthlm-pulse:warnings";
 const OTHER_LINES_STORAGE_KEY = "sthlm-pulse:other-lines";
+const HINT_STORAGE_KEY = "sthlm-pulse:hint";
+
+/** Where the map opens, and where "Återställ kartvyn" returns to. */
+const START_VIEW = {
+  center: [18.0686, 59.3293] as [number, number],
+  zoom: window.innerWidth < 640 ? 10.4 : 11.5,
+  pitch: 40,
+  bearing: -12,
+};
+const STATION_VIEW_ZOOM = 14.5;
 
 // Must match --sidebar-w and the breakpoint in style.css.
-const SIDEBAR_WIDTH = 300;
+const SIDEBAR_WIDTH = 320;
 const smallScreen = window.matchMedia("(max-width: 640px)");
 
 const NO_DEPTH = { depthCompare: "always" } as const;
@@ -146,7 +159,7 @@ const state = {
   epoch: 0,
   scrubbing: false,
   /** Clicked vehicle; details arrive from the server shortly after. */
-  selected: null as { id: number; details: TripDetails | null } | null,
+  selected: null as { id: number; details: TripDetails | null; failed?: boolean } | null,
   /** Camera follows the selected vehicle. */
   following: false,
   /** Realtime: seconds late per trip id, and canceled trips. Empty without realtime. */
@@ -166,8 +179,12 @@ const state = {
   showStations: loadFlag(STATIONS_STORAGE_KEY),
   /** Warning icons at stations with disruptions. */
   showWarnings: loadFlag(WARNINGS_STORAGE_KEY),
-  /** Clicked station; only one of selected, station and liveSelected is set at a time. */
-  station: null as { id: number; details: StationDetails | null } | null,
+  /** Clicked station; only one of selected, station, liveSelected, ferrySelected and about is set at a time. */
+  station: null as { id: number; details: StationDetails | null; failed?: boolean } | null,
+  /** The card shows what the site is. */
+  about: false,
+  /** The card's disruptions are opened. */
+  alertsOpen: false,
   /** Regional and long-distance trains (GPS, live mode only) switched on. */
   showRegional: true,
   /** Large ships (AIS, live mode only). */
@@ -184,6 +201,8 @@ const state = {
   railLines: [] as [number, number][][],
   /** Clicked ferry crossing, by its index in `ferries`. */
   ferrySelected: null as number | null,
+  /** The day replay's coming captions while it plays. */
+  replay: null as Moment[] | null,
 };
 
 let map: MapLibreMap | null = null;
@@ -297,7 +316,28 @@ function quietBaseMap(map: MapLibreMap, theme: Theme): void {
   }
   // Water labels and place names come after roads and buildings in both styles.
   state.beforeId = map.getStyle().layers.find((l) => l.id.startsWith("watername_"))?.id;
+  tintBaseMap(map, theme);
   addBuildings(map, theme);
+}
+
+/** The base map's own colors, by style and layer, to go back to when a tint is lifted. */
+const baseColors = new Map<string, unknown>();
+
+/** Recolors land and water for a theme that shares its base map with another. */
+function tintBaseMap(map: MapLibreMap, theme: Theme): void {
+  const { tint, mapStyle } = THEMES[theme];
+  const land = ["landcover", "landuse", "park_national_park", "park_nature_reserve"];
+  const tints: [layer: string, property: string, tinted: string | undefined][] = [
+    ["background", "background-color", tint?.land],
+    ...land.map((id): [string, string, string | undefined] => [id, "fill-color", tint?.land]),
+    ["water", "fill-color", tint?.water],
+  ];
+  for (const [id, property, tinted] of tints) {
+    if (!map.getLayer(id)) continue;
+    const key = `${mapStyle}|${id}`;
+    if (!baseColors.has(key)) baseColors.set(key, map.getPaintProperty(id, property));
+    map.setPaintProperty(id, property, tinted ?? baseColors.get(key));
+  }
 }
 
 const BUILDINGS_LAYER = "buildings-3d";
@@ -345,9 +385,13 @@ function addBuildings(map: MapLibreMap, theme: Theme): void {
 function applyTheme(map: MapLibreMap | null): void {
   document.documentElement.dataset.theme = state.theme;
   for (const b of els.themeButtons) {
-    b.classList.toggle("is-active", b.dataset.themeOption === state.themeChoice);
+    const active = b.dataset.themeOption === state.themeChoice;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-pressed", String(active));
   }
   paintSwatches();
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content =
+    getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
 
   const style = THEMES[state.theme].mapStyle;
   if (map && style !== state.mapStyle) {
@@ -389,6 +433,7 @@ function realServiceTime(serviceDate: string): number {
 
 function goLive(): void {
   if (!state.network) return;
+  state.replay = null;
   state.live = true;
   state.speed = 1;
   state.paused = false;
@@ -396,12 +441,56 @@ function goLive(): void {
   state.simTime = state.liveOffset + performance.now() / 1000;
   resetTrips();
   updateControls();
+  setHash("tid", null);
   void refreshLive();
+}
+
+/** Leaves live mode, saying what disappears with it rather than letting it vanish. */
+function leaveLive(): void {
+  if (state.live && liveShown().length) setNote("Regionaltåg och fartyg syns bara live.", { ms: 5000 });
+  state.live = false;
+}
+
+/** Plays the day from early morning to midnight, then returns to now. */
+function startReplay(): void {
+  if (!state.network) return;
+  dismissHint();
+  void selectTrip(null);
+  state.live = false;
+  state.paused = false;
+  state.speed = REPLAY_SPEED;
+  state.simTime = REPLAY_START;
+  state.replay = dayMoments(state.network);
+  resetTrips();
+  updateControls();
+}
+
+const CAPTION_MS = 5000;
+
+/** Called every frame of the replay: shows the captions as their time comes. */
+function advanceReplay(): void {
+  if (!state.replay) return;
+  while (state.replay[0] && state.replay[0].time <= state.simTime) setNote(state.replay.shift()!.text, { ms: CAPTION_MS });
+  if (state.simTime < REPLAY_END) return;
+  goLive();
+  setNote("Det var dygnet. Nu är kartan live igen.", { ms: 6000 });
+}
+
+/** Stops the captions but stays where the clock is. */
+function endReplay(): void {
+  if (!state.replay) return;
+  state.replay = null;
+  setNote(null);
 }
 
 /** Jumps to a time of day (seconds since midnight) and leaves live mode. */
 function jumpTo(t: number): void {
-  state.live = false;
+  leaveLive();
+  if (state.replay) {
+    endReplay();
+    state.speed = 1;
+  }
+  setHash("tid", formatHm(t));
   state.simTime = t;
   resetTrips();
   updateControls();
@@ -422,10 +511,19 @@ function resetTrips(): void {
  * longer when fast-forwarding so they stay visible.
  */
 function trailLength(): number {
+  // Beyond the fastest speed button, longer trails would only smear.
+  const speed = Math.min(state.speed, 300);
   // Neon trails are the point of that theme, so they're kept longer.
-  return THEMES[state.theme].glow
-    ? 120 * state.speed ** 0.35
-    : 60 * state.speed ** 0.45;
+  return THEMES[state.theme].glow ? 120 * speed ** 0.35 : 60 * speed ** 0.45;
+}
+
+/**
+ * Trail opacity multiplier. In the neon theme overlapping trails add up, so the
+ * long ones at high speed are dimmed to keep line colors from burning to white.
+ */
+function trailAlphaScale(): number {
+  const { glow, trailAlphaScale: base } = THEMES[state.theme];
+  return glow && state.speed > 60 ? base * (60 / state.speed) ** 0.6 : base;
 }
 
 // --- Data ------------------------------------------------------------------
@@ -442,6 +540,7 @@ function useNetwork(network: Network): void {
   }));
   stationCache.key = "";
   drawActivity(network.activity);
+  searchIndex = buildIndex(network);
 }
 
 /**
@@ -462,6 +561,7 @@ async function switchNetwork(): Promise<void> {
   void refreshAlerts();
   void refreshFerries();
   void selectTrip(null);
+  renderStats();
   if (state.live) {
     goLive();
   } else {
@@ -477,7 +577,7 @@ async function ensureTrips(): Promise<void> {
   if (state.loadedUntil !== null && state.simTime + lookahead() < state.loadedUntil) return;
 
   const from = state.loadedUntil ?? state.simTime - DELAY_LOOKBACK_S;
-  const to = from + CHUNK_S;
+  const to = (state.loadedUntil ?? state.simTime) + CHUNK_S;
   const epoch = state.epoch;
   state.fetching = true;
   try {
@@ -615,7 +715,7 @@ function liveCount(kind: LiveTrack["vehicle"]["kind"]): number {
 
 function renderStats(): void {
   if (!state.network) return;
-  els.stats.innerHTML = statsHtml(state.network.stats, state.network.routes, state.realtime);
+  morph(els.stats, statsHtml(state.network.stats, state.network.routes, state.realtime));
 }
 
 function refreshVisibleTrips(): void {
@@ -684,13 +784,15 @@ interface WarningDot extends StationDot {
 const warningCache = { key: "", warnings: [] as WarningDot[] };
 
 /**
- * Warning icons for stations with disruptions, shown at the same zoom as the
- * stations themselves (even with station markers switched off).
+ * Warning icons for stations with disruptions. Acute ones at rail, metro, tram
+ * and ferry stations show from the overview; the rest appear with the stations
+ * themselves (even with station markers switched off).
  */
 function visibleWarnings(zoom: number): WarningDot[] {
-  if (!state.showWarnings || zoom < STATION_ZOOM) return [];
+  if (!state.showWarnings) return [];
+  const overview = zoom < STATION_ZOOM;
   const { key: filterKey, shown } = stationFilter(zoom);
-  const key = `${filterKey}|${state.alertsVersion}`;
+  const key = `${filterKey}|${overview}|${state.alertsVersion}`;
   if (key !== warningCache.key) {
     const acute = new Map<number, boolean>();
     for (const alert of state.alerts) {
@@ -698,7 +800,7 @@ function visibleWarnings(zoom: number): WarningDot[] {
     }
     warningCache.warnings = [...acute]
       .map(([id, isAcute]) => ({ ...stationDots[id]!, acute: isAcute }))
-      .filter((s) => s.position && shown(s));
+      .filter((s) => s.position && shown(s) && (s.acute || !overview));
     warningCache.key = key;
   }
   return warningCache.warnings;
@@ -740,6 +842,17 @@ function zoomScales(zoom: number): { line: number; dot: number } {
   };
 }
 
+/** Where the clicked vehicle is right now, whatever kind it is. */
+function selectedPosition(): [number, number] | null {
+  if (state.selected) {
+    const trip = state.trips.get(state.selected.id);
+    return trip ? positionAt(trip, state.simTime) : null;
+  }
+  if (state.liveSelected) return tracks.get(state.liveSelected)?.position ?? null;
+  const ferry = state.ferrySelected !== null ? state.ferries[state.ferrySelected] : undefined;
+  return ferry ? positionAt(ferry, state.simTime) : null;
+}
+
 function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const scale = zoomScales(zoom);
   const theme = state.theme;
@@ -749,12 +862,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const under = { beforeId: state.beforeId };
   const lines = state.lines.filter((l) => state.enabled.has(l.mode) && state.lineModes.has(l.mode));
   const selected = state.selected ? state.trips.get(state.selected.id) : undefined;
-  const selectedFerry = state.ferrySelected !== null ? state.ferries[state.ferrySelected] : undefined;
-  const selectedPosition = selected
-    ? positionAt(selected, state.simTime)
-    : state.liveSelected
-      ? tracks.get(state.liveSelected)?.position ?? null
-      : selectedFerry ? positionAt(selectedFerry, state.simTime) : null;
+  const ringPosition = selectedPosition();
   const live = liveShown();
   const ringColor: [number, number, number] = theme === "light" ? [28, 31, 38] : [255, 255, 255];
   const { stations, labels } = visibleStations(zoom);
@@ -772,8 +880,9 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       ...under,
       data: state.showRegional && state.otherLines.regional ? state.railLines : [],
       getPath: (d) => d,
-      getColor: [...color(theme, "regional"), MODES.rail.lineAlpha],
-      getWidth: MODES.rail.lineWidth,
+      // Fainter than SL's own lines, which are the subject.
+      getColor: [...color(theme, "regional"), 110],
+      getWidth: 1.4,
       widthUnits: "pixels",
       widthScale: scale.line,
       widthMinPixels: 0.5,
@@ -821,7 +930,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       getTimestamps: (d) => d.timestamps,
       getColor: (d) => [
         ...color(theme, d.colorKey),
-        Math.min(255, MODES[d.mode].trailAlpha * settings.trailAlphaScale),
+        Math.min(255, MODES[d.mode].trailAlpha * trailAlphaScale()),
       ],
       getWidth: (d) => MODES[d.mode].trailWidth,
       widthUnits: "pixels",
@@ -862,15 +971,16 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       getText: (d) => d.name,
       getSize: (d) => (d.major ? 12 : 10.5),
       getColor: settings.labelColor,
-      getPixelOffset: [0, -13],
+      // Clear of the marker, which grows with the zoom.
+      getPixelOffset: [0, -(10 + 3.4 * scale.dot)],
       fontFamily: "Barlow, system-ui, sans-serif",
       fontWeight: 500,
       characterSet: "auto",
-      fontSettings: { sdf: true },
-      outlineWidth: 3,
+      fontSettings: { sdf: true, fontSize: 64, buffer: 14, radius: 20 },
+      outlineWidth: 4,
       outlineColor: settings.stationFill,
       parameters: NO_DEPTH,
-      updateTriggers: { getColor: theme },
+      updateTriggers: { getColor: theme, getPixelOffset: scale.dot },
     }),
     new ScatterplotLayer<Dot>({
       id: "halos",
@@ -924,7 +1034,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       data: ferries,
       getPath: (d) => d.path,
       getTimestamps: (d) => d.timestamps,
-      getColor: [...color(theme, "roadFerry"), Math.min(255, MODES.ferry.trailAlpha * settings.trailAlphaScale)],
+      getColor: [...color(theme, "roadFerry"), Math.min(255, MODES.ferry.trailAlpha * trailAlphaScale())],
       getWidth: MODES.ferry.trailWidth,
       widthUnits: "pixels",
       widthScale: scale.line,
@@ -976,7 +1086,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       getTimestamps: (d) => d.timestamps,
       getColor: (d) => [
         ...color(theme, LIVE_STYLE[d.vehicle.kind].colorKey),
-        Math.min(255, MODES.rail.trailAlpha * settings.trailAlphaScale),
+        Math.min(255, MODES.rail.trailAlpha * trailAlphaScale()),
       ],
       getWidth: (d) => LIVE_STYLE[d.vehicle.kind].trailWidth,
       widthUnits: "pixels",
@@ -1032,19 +1142,19 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       getIcon: (d) => warningIcon(theme, d.acute),
       getSize: (d) => (d.acute ? 15 : 12),
       sizeUnits: "pixels",
-      // Up and to the right of the station, like a badge.
-      getPixelOffset: [8, -8],
+      // A badge at the station's lower right; the name is above it.
+      getPixelOffset: [5 + 3.4 * scale.dot, 3 + 3.4 * scale.dot],
       // createImageBitmap can't decode SVG, so load the icons as plain images.
       loadOptions: { image: { type: "image" } },
       onIconError: (err) => console.error("Warning icon failed to load", err),
       pickable: true,
       parameters: NO_DEPTH,
-      updateTriggers: { getIcon: theme },
+      updateTriggers: { getIcon: theme, getPixelOffset: scale.dot },
     }),
     new ScatterplotLayer<{ position: [number, number]; mode: Mode }>({
       id: "selected-ring",
       ...under,
-      data: selectedPosition ? [{ position: selectedPosition, mode: selected?.mode ?? "rail" }] : [],
+      data: ringPosition ? [{ position: ringPosition, mode: selected?.mode ?? "rail" }] : [],
       getPosition: (d) => d.position,
       getRadius: (d) => MODES[d.mode].dotRadius * 2,
       radiusUnits: "pixels",
@@ -1113,7 +1223,81 @@ const els = {
   playerHide: document.getElementById("player-hide") as HTMLButtonElement,
   playerShow: document.getElementById("player-show") as HTMLButtonElement,
   playerShowClock: document.getElementById("player-show-clock")!,
+  player: document.getElementById("player")!,
+  replay: document.getElementById("replay") as HTMLButtonElement,
+  replayLabel: document.querySelector<HTMLElement>("#replay span")!,
+  resetView: document.getElementById("reset-view") as HTMLButtonElement,
+  note: document.getElementById("note")!,
+  noteText: document.getElementById("note-text")!,
+  noteClose: document.getElementById("note-close") as HTMLButtonElement,
 };
+
+let searchIndex: ReturnType<typeof buildIndex> = [];
+
+// --- Notes above the player ------------------------------------------------
+
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
+let hintShown = false;
+
+/** Shows a line above the player: a caption, a hint or a heads-up. Null clears it. */
+function setNote(text: string | null, { ms, closable = false }: { ms?: number; closable?: boolean } = {}): void {
+  clearTimeout(noteTimer);
+  hintShown = false;
+  els.note.toggleAttribute("data-empty", !text);
+  // Left in place while it fades out.
+  if (text) els.noteText.textContent = text;
+  els.noteClose.hidden = !closable;
+  if (ms) noteTimer = setTimeout(() => setNote(null), ms);
+}
+
+/** Tells a first-time visitor that the dots can be clicked. */
+function showHint(): void {
+  try {
+    if (localStorage.getItem(HINT_STORAGE_KEY) === "seen") return;
+  } catch {
+    // Storage unavailable; showing it again does no harm.
+  }
+  const verb = window.matchMedia("(pointer: coarse)").matches ? "Tryck" : "Klicka";
+  setNote(`${verb} på en prick för att se vart den är på väg.`, { closable: true });
+  hintShown = true;
+}
+
+function dismissHint(): void {
+  try {
+    localStorage.setItem(HINT_STORAGE_KEY, "seen");
+  } catch {
+    // Storage unavailable; the hint just comes back next time.
+  }
+  if (hintShown) setNote(null);
+}
+
+// --- Shareable address -----------------------------------------------------
+
+/** Reads a value from the address, e.g. #karta=…&tid=08:00&hallplats=Slussen. */
+function hashValue(key: string): string | null {
+  const part = location.hash.slice(1).split("&").find((p) => p.startsWith(`${key}=`));
+  if (!part) return null;
+  try {
+    return decodeURIComponent(part.slice(key.length + 1));
+  } catch {
+    return null;
+  }
+}
+
+const hashPending = new Map<string, string | null>();
+let hashTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Writes it back, in batches, since browsers limit how often the address may change. */
+function setHash(key: string, value: string | null): void {
+  hashPending.set(key, value);
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(() => {
+    const parts = location.hash.slice(1).split("&").filter((p) => p && !hashPending.has(p.split("=")[0]!));
+    for (const [k, v] of hashPending) if (v !== null) parts.push(`${k}=${encodeURIComponent(v).replace("%3A", ":")}`);
+    hashPending.clear();
+    history.replaceState(history.state, "", parts.length ? `#${parts.join("&")}` : location.pathname + location.search);
+  }, 400);
+}
 
 const countEls = new Map<Mode, HTMLElement>();
 /** Line-color stripes in the mode tiles, repainted when the theme changes. */
@@ -1170,7 +1354,7 @@ const MAP_OPTIONS: MapOption[] = [
   },
   {
     label: "Varningar",
-    hint: "Störningar vid hållplatser",
+    hint: "Akuta syns alltid, övriga när du zoomar in",
     marker: `<span class="mode__icon mode__icon--warning" aria-hidden="true"></span>`,
     icon: WARNING_ICON,
     get: () => state.showWarnings,
@@ -1360,38 +1544,92 @@ function paintSwatches(): void {
 
 function setupControls(getMap: () => MapLibreMap | null): void {
   for (const button of els.speedButtons) {
-    button.addEventListener("click", () => {
-      const speed = Number(button.dataset.speed);
-      if (speed !== 1) state.live = false;
-      state.speed = speed;
-      state.paused = false;
-      updateControls();
-    });
+    button.addEventListener("click", () => setSpeed(Number(button.dataset.speed)));
   }
 
-  els.badge.addEventListener("click", goLive);
+  els.badge.addEventListener("click", goLiveAgain);
   els.playToggle.addEventListener("click", togglePause);
-  els.playerHide.addEventListener("click", () => setPlayerHidden(true));
-  els.playerShow.addEventListener("click", () => setPlayerHidden(false));
-  setPlayerHidden(document.documentElement.dataset.player === "hidden");
+  els.replay.addEventListener("click", toggleReplay);
+  els.noteClose.addEventListener("click", dismissHint);
+  els.playerHide.addEventListener("click", () => {
+    setPlayerHidden(true);
+    els.playerShow.focus();
+  });
+  els.playerShow.addEventListener("click", () => {
+    setPlayerHidden(false);
+    els.playerHide.focus();
+  });
+  setPlayerHidden(playerHidden());
+  els.resetView.addEventListener("click", () => {
+    stopFollowing();
+    getMap()?.easeTo({ ...START_VIEW, duration: 900 });
+  });
+  document.getElementById("about-open")!.addEventListener("click", () => {
+    if (state.about) void selectTrip(null);
+    else openAbout();
+  });
+  const { open: openSearch } = setupSearch(
+    {
+      toggle: document.getElementById("search-toggle") as HTMLButtonElement,
+      panel: document.getElementById("search")!,
+      input: document.getElementById("search-input") as HTMLInputElement,
+      list: document.getElementById("search-list")!,
+      empty: document.getElementById("search-empty")!,
+    },
+    () => searchIndex,
+    openHit,
+  );
+  els.stats.addEventListener("click", (e) => {
+    const target = (e.target as Element).closest<HTMLElement>("[data-target]");
+    if (target) void openStat(target.dataset.target as StatTarget);
+  });
+
   window.addEventListener("keydown", (e) => {
-    // Space pauses, unless it would press a focused button or move the slider.
-    if (e.key !== " " || (e.target as Element).closest("button, input")) return;
-    e.preventDefault();
-    togglePause();
+    const target = e.target as Element;
+    if (e.ctrlKey || e.metaKey || e.altKey || target.closest('input[type="search"]')) return;
+    if (e.key === "Escape") {
+      if (sidebarOpen() && smallScreen.matches) setSidebarOpen(false);
+      else void selectTrip(null);
+    } else if (e.key === " ") {
+      // Space would press a focused button.
+      if (target.closest("button, a")) return;
+      e.preventDefault();
+      togglePause();
+    } else if (e.key === "/") {
+      e.preventDefault();
+      openSearch();
+    } else if (e.key === "l") {
+      goLiveAgain();
+    } else if (e.key === "d") {
+      toggleReplay();
+    } else if (/^[1-4]$/.test(e.key)) {
+      setSpeed(Number(els.speedButtons[Number(e.key) - 1]!.dataset.speed));
+    }
   });
 
   renderSidebar();
   els.sidebarToggle.addEventListener("click", () => setSidebarOpen(!sidebarOpen()));
-  // On a small screen the sidebar is a drawer over the map, so start closed.
+  // On a small screen the sidebar is a drawer over the map: start closed, and
+  // close when the map behind it is touched.
+  document.getElementById("map")!.addEventListener("pointerdown", () => {
+    if (smallScreen.matches && sidebarOpen()) setSidebarOpen(false);
+  });
   smallScreen.addEventListener("change", () => {
     if (smallScreen.matches) setSidebarOpen(false);
-    else padMap(false);
+    else {
+      renderSidebar();
+      padMap(false);
+    }
   });
 
   els.vehicle.addEventListener("click", (e) => {
     const target = e.target as Element;
-    if (target.closest(".vehicle__close")) void selectTrip(null);
+    if (target.closest(".vehicle__close")) return void selectTrip(null);
+    if (target.closest(".card-error__retry")) return void loadSelected();
+    if (target.closest(".card-alerts__toggle")) {
+      state.alertsOpen = !state.alertsOpen;
+      updateVehicleCard();
+    }
     const more = target.closest<HTMLElement>(".card-alert__more");
     if (more) {
       const header = more.dataset.alert!;
@@ -1404,9 +1642,6 @@ function setupControls(getMap: () => MapLibreMap | null): void {
       if (state.following) stopFollowing();
       else startFollowing();
     }
-  });
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") void selectTrip(null);
   });
 
   for (const choice of THEME_ORDER) {
@@ -1436,12 +1671,17 @@ function setupControls(getMap: () => MapLibreMap | null): void {
   window.addEventListener("pointerup", () => (state.scrubbing = false));
 }
 
+function playerHidden(): boolean {
+  return document.documentElement.dataset.player === "hidden";
+}
+
 /** Slides the time strip away, leaving a small chip with the time to bring it back. */
 function setPlayerHidden(hidden: boolean): void {
   if (hidden) document.documentElement.dataset.player = "hidden";
   else delete document.documentElement.dataset.player;
   els.playerHide.setAttribute("aria-expanded", String(!hidden));
   els.playerShow.setAttribute("aria-expanded", String(!hidden));
+  padMap(true);
   try {
     if (hidden) localStorage.setItem(PLAYER_STORAGE_KEY, "hidden");
     else localStorage.removeItem(PLAYER_STORAGE_KEY);
@@ -1450,24 +1690,47 @@ function setPlayerHidden(hidden: boolean): void {
   }
 }
 
+function setSpeed(speed: number): void {
+  if (speed !== 1) leaveLive();
+  endReplay();
+  state.speed = speed;
+  state.paused = false;
+  updateControls();
+}
+
+function goLiveAgain(): void {
+  if (state.live) return;
+  setNote(null);
+  goLive();
+}
+
+function toggleReplay(): void {
+  if (!state.replay) return startReplay();
+  goLiveAgain();
+}
+
 function togglePause(): void {
   // Pausing leaves live mode: the clock stops at the moment shown.
-  state.live = false;
+  leaveLive();
   state.paused = !state.paused;
   updateControls();
 }
 
 function updateControls(): void {
   for (const b of els.speedButtons) {
-    b.classList.toggle("is-active", Number(b.dataset.speed) === state.speed);
+    const active = Number(b.dataset.speed) === state.speed;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-pressed", String(active));
   }
+  els.replayLabel.textContent = state.replay ? "Avbryt uppspelningen" : "Spela upp dygnet";
+  els.replay.classList.toggle("is-active", state.replay !== null);
   els.playToggle.innerHTML = state.paused ? PLAY_ICON : PAUSE_ICON;
   els.playToggle.setAttribute("aria-label", state.paused ? "Spela" : "Pausa");
   els.playToggle.title = `${state.paused ? "Spela" : "Pausa"} (mellanslag)`;
   els.playToggle.classList.toggle("is-paused", state.paused);
   els.badge.disabled = state.live;
   els.badge.classList.toggle("is-paused", !state.live);
-  els.badgeLabel.textContent = state.live ? "Live" : "Till nu";
+  els.badgeLabel.textContent = state.live ? "Live" : "Tillbaka till live";
 }
 
 // --- Sidebar ---------------------------------------------------------------
@@ -1492,22 +1755,29 @@ function setSidebarOpen(open: boolean): void {
 
 function renderSidebar(): void {
   const open = sidebarOpen();
-  const label = open ? "Fäll in panelen" : "Fäll ut panelen";
+  const label = open ? "Dölj inställningar och siffror" : "Visa inställningar och siffror";
   els.sidebarToggle.setAttribute("aria-expanded", String(open));
   els.sidebarToggle.setAttribute("aria-label", label);
   els.sidebarToggle.title = label;
+  // The drawer covers what's behind it on a small screen, so Tab shouldn't go there.
+  const covered = open && smallScreen.matches;
+  els.player.inert = covered;
+  els.vehicle.inert = covered;
 }
 
 /**
- * Pads the map by the sidebar's width so its center (and a followed vehicle)
+ * Pads the map by what the interface covers so its center (and a followed vehicle)
  * sits in the visible part. Animated together with the sidebar, the map glides
  * along as it opens and closes.
  */
 function padMap(animate: boolean): void {
   if (!map) return;
   const left = !smallScreen.matches && sidebarOpen() ? SIDEBAR_WIDTH : 0;
-  if (animate) map.easeTo({ padding: { left }, duration: 300 });
-  else map.setPadding({ top: 0, right: 0, bottom: 0, left });
+  // On a small screen the player covers the bottom third.
+  const bottom = smallScreen.matches && !playerHidden() ? els.player.offsetHeight + 40 : 0;
+  const padding = { top: 0, right: 0, bottom, left };
+  if (animate) map.easeTo({ padding, duration: 300 });
+  else map.setPadding(padding);
 }
 
 /** Draws the day's activity profile behind the time slider. */
@@ -1524,20 +1794,23 @@ function drawActivity(activity: number[]): void {
 function updatePanel(counts: Map<Mode, number>, ferries: number): void {
   els.clock.textContent = formatClock(state.simTime);
   els.playerShowClock.textContent = formatHm(state.simTime);
-  const dayTime = Math.min(Math.max(state.simTime, 0), 86_399);
+  // Live time runs past midnight until the server has built the new day.
+  const dayTime = ((state.simTime % 86_400) + 86_400) % 86_400;
   if (!state.scrubbing) els.slider.value = String(dayTime);
+  els.slider.setAttribute("aria-valuetext", formatHm(dayTime));
   els.activity.style.setProperty("--progress", `${(dayTime / 86_400) * 100}%`);
   let total = 0;
   for (const mode of MODE_ORDER) {
     const n = counts.get(mode) ?? 0;
-    total += n;
+    // The total is what's on the map; each row still says how many are out.
+    if (state.enabled.has(mode)) total += n;
     countEls.get(mode)!.textContent = n.toLocaleString("sv-SE");
   }
   // GPS vehicles have no history, so outside live mode there's nothing to count.
   for (const [row, kind] of [[REGIONAL_ROW, "train"], [SHIP_ROW, "ship"]] as const) {
     if (state.live) {
       const n = liveCount(kind);
-      total += n;
+      if (liveKindShown(kind)) total += n;
       row.count!.innerHTML = `<b>${n.toLocaleString("sv-SE")}</b> i trafik`;
     } else {
       row.count!.textContent = "Syns bara live";
@@ -1554,8 +1827,7 @@ function updatePanel(counts: Map<Mode, number>, ferries: number): void {
 const FOLLOW_ZOOM = 14;
 
 function startFollowing(): void {
-  const trip = state.selected && state.trips.get(state.selected.id);
-  const position = trip && positionAt(trip, state.simTime);
+  const position = selectedPosition();
   if (!map || !position) return;
   state.following = true;
   // Zoom around the vehicle, not the mouse, so it stays centered.
@@ -1574,83 +1846,188 @@ function stopFollowing(): void {
 /** Called every frame: keeps the followed vehicle in the middle of the map. */
 function followSelected(): void {
   if (!state.following || !map) return;
-  const trip = state.selected && state.trips.get(state.selected.id);
-  const position = trip && positionAt(trip, state.simTime);
+  const position = selectedPosition();
   if (!position) return;
   // Let the initial fly-in and zoom gestures finish before taking over again.
   if (map.isEasing() || map.isZooming() || map.isRotating()) return;
   map.jumpTo({ center: position });
 }
 
-async function selectTrip(id: number | null): Promise<void> {
-  if (id !== state.selected?.id) stopFollowing();
+/** Clears whatever is selected, ready for something else (or nothing). */
+function deselect(): void {
+  state.selected = null;
   state.station = null;
   state.liveSelected = null;
   state.ferrySelected = null;
+  state.about = false;
+  state.alertsOpen = false;
+  setHash("hallplats", null);
+  stopFollowing();
+}
+
+/** What had focus before the card opened, to return to when it closes. */
+let focusBefore: HTMLElement | null = null;
+
+/** Renders a newly opened card and moves focus to its title, so it's read out. */
+function openCard(): void {
+  dismissHint();
+  const active = document.activeElement as HTMLElement | null;
+  if (!els.vehicle.contains(active)) focusBefore = active;
+  els.vehicle.scrollTop = 0;
+  updateVehicleCard();
+  document.getElementById("card-title")?.focus({ preventScroll: true });
+}
+
+function closeCard(): void {
+  if (els.vehicle.hidden) return;
+  const hadFocus = els.vehicle.contains(document.activeElement);
+  els.vehicle.hidden = true;
+  lastCardHtml = "";
+  if (hadFocus) (focusBefore?.isConnected && focusBefore !== document.body ? focusBefore : map?.getCanvas())?.focus({ preventScroll: true });
+  focusBefore = null;
+}
+
+function openAbout(): void {
+  deselect();
+  state.about = true;
+  openCard();
+}
+
+/** Opens what a search hit stands for: the station, or the line's vehicle nearest the map's center. */
+function openHit(hit: SearchHit): void {
+  if (hit.kind === "station") return void openStation(hit.id);
+  openLine(hit.routes, hit.label);
+}
+
+function openStation(id: number): void {
+  const station = stationDots[id];
+  if (!station || !map) return;
+  map.flyTo({ center: station.position, zoom: Math.max(map.getZoom(), STATION_VIEW_ZOOM), duration: 1400 });
+  void selectStation(id);
+}
+
+function openLine(routes: Set<number>, label: string): void {
+  if (!map) return;
+  const center = map.getCenter();
+  let nearest: { id: number; distance: number } | null = null;
+  for (const trip of state.trips.values()) {
+    if (!routes.has(trip.route) || state.canceled.has(trip.id)) continue;
+    const position = positionAt(trip, state.simTime);
+    if (!position) continue;
+    const distance = Math.hypot((position[0] - center.lng) * 0.51, position[1] - center.lat);
+    if (!nearest || distance < nearest.distance) nearest = { id: trip.id, distance };
+  }
+  if (nearest) openVehicle(nearest.id);
+  else setNote(`${label} har inga fordon ute just nu.`, { ms: 5000 });
+}
+
+/** Selects a vehicle and follows it, switching its mode on if it was off. */
+function openVehicle(id: number): void {
+  const trip = state.trips.get(id);
+  if (!trip) return;
+  if (!state.enabled.has(trip.mode)) modeRows.get(trip.mode)?.querySelector("button")?.click();
+  void selectTrip(id);
+  startFollowing();
+}
+
+/** The figures in the sidebar lead to what they're about. */
+async function openStat(target: StatTarget): Promise<void> {
+  const network = state.network;
+  if (!network) return;
+  if (smallScreen.matches) setSidebarOpen(false);
+  if (target === "peak") {
+    void selectTrip(null);
+    jumpTo(network.stats.peak.time);
+  } else if (target === "station") {
+    openStation(network.stats.busiestStation.id);
+  } else if (target === "line") {
+    const { name, mode } = network.routes[network.stats.busiestLine.route]!;
+    const routes = network.routes.flatMap((r, i) => (r.name === name && r.mode === mode ? [i] : []));
+    openLine(new Set(routes), `Linje ${name}`);
+  } else {
+    const id = state.realtime?.latest?.trip;
+    if (id === undefined) return;
+    goLiveAgain();
+    // Its trip may still be on its way from the server.
+    for (let i = 0; i < 40 && !state.trips.has(id); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    const trip = state.trips.get(id);
+    if (trip && positionAt(trip, state.simTime)) openVehicle(id);
+    else setNote("Det fordonet är inte ute just nu.", { ms: 5000 });
+  }
+}
+
+async function selectTrip(id: number | null): Promise<void> {
+  if (id !== null && state.selected?.id === id) return;
+  deselect();
   if (id === null) {
-    state.selected = null;
     updateVehicleCard();
     return;
   }
-  if (state.selected?.id === id) return;
   state.selected = { id, details: null };
+  openCard();
+  await loadSelected();
+}
+
+async function selectStation(id: number): Promise<void> {
+  if (state.station?.id === id) return;
+  deselect();
+  state.station = { id, details: null };
+  setHash("hallplats", stationDots[id]?.name ?? null);
+  openCard();
+  await loadSelected();
+}
+
+/** Fetches the details of the selected vehicle or station; also what "Försök igen" does. */
+async function loadSelected(): Promise<void> {
+  const { selected, station } = state;
+  const target = selected ?? station;
+  if (!target) return;
+  target.failed = false;
   updateVehicleCard();
   try {
-    const details = await fetchTripDetails(id);
-    // Ignore details from a different day's network (see switchNetwork).
-    if (state.selected?.id === id && details.serviceDate === state.network?.serviceDate) {
-      state.selected.details = details;
+    // Details from a different day's network are ignored (see switchNetwork).
+    if (selected) {
+      const details = await fetchTripDetails(selected.id);
+      if (details.serviceDate === state.network?.serviceDate) selected.details = details;
+    } else if (station) {
+      const details = await fetchStation(station.id);
+      if (details.serviceDate === state.network?.serviceDate) station.details = details;
     }
   } catch (err) {
     console.error(err);
+    target.failed = true;
   }
   updateVehicleCard();
 }
 
-async function selectStation(id: number): Promise<void> {
-  stopFollowing();
-  state.selected = null;
-  state.liveSelected = null;
-  state.ferrySelected = null;
-  if (state.station?.id === id) return;
-  state.station = { id, details: null };
-  updateVehicleCard();
-  try {
-    const details = await fetchStation(id);
-    if (state.station?.id === id && details.serviceDate === state.network?.serviceDate) {
-      state.station.details = details;
-    }
-  } catch (err) {
-    console.error(err);
-  }
-  updateVehicleCard();
+function selectLive(id: string): void {
+  if (state.liveSelected === id) return;
+  deselect();
+  state.liveSelected = id;
+  openCard();
+}
+
+function selectFerry(id: number): void {
+  if (state.ferrySelected === id) return;
+  deselect();
+  state.ferrySelected = id;
+  openCard();
 }
 
 let lastCardHtml = "";
 
-const CLOSE_BUTTON = `<button class="icon-button vehicle__close" type="button" aria-label="Stäng">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-  </button>`;
-
 function showCard(html: string): void {
   if (html !== lastCardHtml) {
-    els.vehicle.innerHTML = html;
+    morph(els.vehicle, html);
     lastCardHtml = html;
   }
   els.vehicle.hidden = false;
 }
 
 function updateStationCard(): void {
-  const { id, details } = state.station!;
+  const { id, details, failed } = state.station!;
   if (!details || !state.network) {
-    showCard(`<header class="vehicle__header">
-        <span class="station__icon" aria-hidden="true"></span>
-        <div class="vehicle__title">
-          <div class="vehicle__dest">${escapeHtml(stationDots[id]?.name ?? "")}</div>
-          <div class="vehicle__mode">Laddar…</div>
-        </div>
-        ${CLOSE_BUTTON}
-      </header>`);
+    showCard(cardHeader(STATION_BADGE, stationDots[id]?.name ?? "", failed ? "" : "Laddar…") + (failed ? CARD_ERROR : ""));
     return;
   }
   showCard(stationCardHtml(
@@ -1658,33 +2035,18 @@ function updateStationCard(): void {
     state.network.routes,
     state.theme,
     state.simTime,
-    CLOSE_BUTTON,
     (trip) => state.trips.has(trip),
     realtime,
-    cardAlertsHtml(state.alerts.filter((a) => a.stations.includes(id)).slice(0, CARD_ALERTS_SHOWN), state.expandedAlerts),
+    cardAlertsHtml(state.alerts.filter((a) => a.stations.includes(id)), state.alertsOpen, state.expandedAlerts),
   ));
-}
-
-function selectLive(id: string): void {
-  stopFollowing();
-  state.selected = null;
-  state.station = null;
-  state.ferrySelected = null;
-  state.liveSelected = id;
-  updateVehicleCard();
-}
-
-function selectFerry(id: number): void {
-  stopFollowing();
-  state.selected = null;
-  state.station = null;
-  state.liveSelected = null;
-  state.ferrySelected = id;
-  updateVehicleCard();
 }
 
 /** Renders the info card for the selected vehicle or station; cheap to call often. */
 function updateVehicleCard(): void {
+  if (state.about) {
+    showCard(ABOUT_HTML);
+    return;
+  }
   if (state.station) {
     updateStationCard();
     return;
@@ -1694,20 +2056,22 @@ function updateVehicleCard(): void {
     const track = found && liveKindShown(found.vehicle.kind) ? found : undefined;
     if (track) {
       const badge = badgeStyle(color(state.theme, LIVE_STYLE[track.vehicle.kind].colorKey));
-      showCard(liveCardHtml(track.vehicle, badge, CLOSE_BUTTON));
+      showCard(liveCardHtml(track.vehicle, badge, state.following));
       return;
     }
     // Gone from the feed, or live mode left.
     state.liveSelected = null;
+    stopFollowing();
   }
   if (state.ferrySelected !== null) {
     const trip = state.ferries[state.ferrySelected];
     if (trip && state.showFerries && trip.start <= state.simTime && state.simTime <= trip.end + 60) {
-      showCard(ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), CLOSE_BUTTON));
+      showCard(ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), state.following));
       return;
     }
     // The crossing is over.
     state.ferrySelected = null;
+    stopFollowing();
   }
   const selected = state.selected;
   const trip = selected ? state.trips.get(selected.id) : undefined;
@@ -1718,22 +2082,19 @@ function updateVehicleCard(): void {
   }
 
   if (!state.selected || !trip) {
-    els.vehicle.hidden = true;
-    lastCardHtml = "";
+    closeCard();
     return;
   }
 
-  const details = state.selected.details;
+  const { details, failed } = state.selected;
   const rgb = color(state.theme, trip.colorKey).join(",");
   const badge = badgeStyle(color(state.theme, trip.colorKey));
 
   let html: string;
   if (!details) {
-    html = `<header class="vehicle__header">
-        <span class="vehicle__badge" style="${badge}"></span>
-        <div class="vehicle__title"><div class="vehicle__mode">Laddar…</div></div>
-        ${CLOSE_BUTTON}
-      </header>`;
+    const name = state.network?.routes[trip.route]?.name ?? "";
+    html = cardHeader(`<span class="vehicle__badge" style="${badge}">${escapeHtml(name)}</span>`, MODES[trip.mode].label, failed ? "" : "Laddar…")
+      + (failed ? CARD_ERROR : "");
   } else {
     const { route, headsign, calls } = details;
     const desc = route.desc ? route.desc[0]!.toUpperCase() + route.desc.slice(1) : "";
@@ -1757,35 +2118,22 @@ function updateVehicleCard(): void {
     const first = calls[0]!;
     const last = calls[calls.length - 1]!;
 
-    html = `<header class="vehicle__header">
-        <span class="vehicle__badge" style="${badge}">${escapeHtml(route.name)}</span>
-        <div class="vehicle__title">
-          <div class="vehicle__dest">mot ${escapeHtml(headsign)}</div>
-          <div class="vehicle__mode">${escapeHtml(modeLabel)}${hasRealtime ? ` · ${delayBadge(trip.delay)}` : ""}</div>
-        </div>
-        ${CLOSE_BUTTON}
-      </header>
+    const about = `<span>${escapeHtml(modeLabel)}</span> ${hasRealtime ? delayBadge(trip.delay) : ""}`;
+    html = `${cardHeader(`<span class="vehicle__badge" style="${badge}">${escapeHtml(route.name)}</span>`, `mot ${headsign}`, about)}
       ${cardAlertsHtml(
         // The trip's own alerts, and acute ones for its line; planned changes such as
         // elevator work belong to the station card.
-        state.alerts
-          .filter((a) => a.trips.includes(trip.id) || (a.acute && a.routes.includes(trip.route)))
-          .slice(0, CARD_ALERTS_SHOWN),
+        state.alerts.filter((a) => a.trips.includes(trip.id) || (a.acute && a.routes.includes(trip.route))),
+        state.alertsOpen,
         state.expandedAlerts,
       )}
       <div class="vehicle__status">${status}</div>
-      <button class="vehicle__follow${state.following ? " is-active" : ""}" type="button"
-        aria-pressed="${state.following}">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-        </svg>
-        ${state.following ? "Följer fordonet" : "Följ fordonet"}
-      </button>
+      ${followButton(state.following)}
       <ol class="vehicle__stops" style="--c: rgb(${rgb})">${upcoming}</ol>
       ${remaining > 0 ? `<div class="vehicle__more">+ ${remaining} hållplatser till</div>` : ""}
       <footer class="vehicle__foot">
         ${escapeHtml(first.name)} ${formatHm(first.departure)} → ${escapeHtml(last.name)} ${formatHm(last.arrival)}
-        enligt tidtabell${hasRealtime ? " · övriga tider i realtid" : ""}
+        enligt tidtabell${hasRealtime ? ", övriga tider i realtid" : ""}
       </footer>`;
   }
 
@@ -1823,14 +2171,15 @@ async function main(): Promise<void> {
   map = new MapLibreMap({
     container: "map",
     style: THEMES[state.theme].mapStyle,
-    center: [18.0686, 59.3293],
-    zoom: window.innerWidth < 640 ? 10 : 11,
-    pitch: 40,
-    bearing: -12,
+    ...START_VIEW,
     maxPitch: 60,
+    // The view is kept in the address, so it can be shared.
+    hash: "karta",
+    locale: { "Map.Title": "Karta över Stockholms kollektivtrafik", "AttributionControl.ToggleAttribution": "Visa eller dölj kartans källor" },
     attributionControl: { compact: true },
   });
   const loadedMap = map;
+  const sharedView = hashValue("karta") !== null;
   padMap(false);
 
   const [network] = await Promise.all([
@@ -1846,7 +2195,17 @@ async function main(): Promise<void> {
   void refreshAlerts();
   void refreshFerries();
   if (state.otherLines.regional) void loadRailLines();
+  const sharedTime = /^(\d\d):(\d\d)$/.exec(hashValue("tid") ?? "");
+  const sharedStation = hashValue("hallplats");
   goLive();
+  if (sharedTime) jumpTo((Number(sharedTime[1]) % 24) * 3600 + (Number(sharedTime[2]) % 60) * 60);
+  const stationId = sharedStation ? stationDots.findIndex((s) => s.name === sharedStation) : -1;
+  if (stationId >= 0) {
+    if (sharedView) void selectStation(stationId);
+    else openStation(stationId);
+  } else {
+    showHint();
+  }
   setInterval(() => {
     if (!document.hidden) void refreshDelays();
   }, DELAYS_POLL_MS);
@@ -1894,6 +2253,18 @@ async function main(): Promise<void> {
   loadedMap.addControl(overlay);
   // Dragging the map means the user wants to look elsewhere.
   loadedMap.on("dragstart", stopFollowing);
+  const updateReset = () => {
+    const { lng, lat } = loadedMap.getCenter();
+    const moved = Math.hypot(lng - START_VIEW.center[0], lat - START_VIEW.center[1]) > 0.004
+      || Math.abs(loadedMap.getZoom() - START_VIEW.zoom) > 0.1
+      || Math.abs(loadedMap.getBearing() - START_VIEW.bearing) > 2
+      || Math.abs(loadedMap.getPitch() - START_VIEW.pitch) > 2;
+    // Hiding a focused button would lose the focus.
+    if (!moved && document.activeElement === els.resetView) els.sidebarToggle.focus();
+    els.resetView.hidden = !moved;
+  };
+  loadedMap.on("moveend", updateReset);
+  updateReset();
 
   let lastFrame = performance.now();
   let lastPanelUpdate = 0;
@@ -1905,6 +2276,12 @@ async function main(): Promise<void> {
     state.simTime = state.live
       ? state.liveOffset + now / 1000
       : state.simTime + (state.paused ? 0 : dt * state.speed);
+    advanceReplay();
+    // Played past midnight, the day starts over: tomorrow's timetable isn't here yet.
+    if (!state.live && state.simTime >= 86_400) {
+      state.simTime -= 86_400;
+      resetTrips();
+    }
 
     void ensureTrips();
     if (now - lastEviction > 2000) {

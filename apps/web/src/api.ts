@@ -95,9 +95,11 @@ export interface DailyStats {
   trips: number;
   distanceKm: number;
   peak: { time: number; vehicles: number };
-  busiestStation: { name: string; vehicles: number };
+  busiestStation: { id: number; name: string; vehicles: number };
   busiestLine: { route: number; trips: number };
   longestTrip: { route: number; headsign: string; from: string; minutes: number };
+  /** First metro and first boat of the morning; empty when they ran all night. */
+  firsts: { mode: Mode; time: number; from: string; headsign: string }[];
 }
 
 export interface Delays {
@@ -110,7 +112,7 @@ export interface Delays {
   /** Share of trips within 3 minutes of the timetable; null without realtime. */
   onTimeShare: number | null;
   /** The trip running latest right now. */
-  latest: { route: number; headsign: string; delay: number } | null;
+  latest: { trip: number; route: number; headsign: string; delay: number } | null;
 }
 
 export interface Alert {

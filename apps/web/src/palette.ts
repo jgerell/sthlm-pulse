@@ -60,6 +60,8 @@ const PALETTES: Record<Theme, Record<ColorKey, RGB>> = {
 
 export interface ThemeSettings {
   mapStyle: string;
+  /** Replaces the base map's land and water colors, for themes sharing a map style. */
+  tint?: { land: string; water: string };
   /** Opacity of the base map's roads, kept low so transit lines stand out. */
   roadOpacity: number;
   /** Ring around rail vehicle dots, separating them from their own line. */
@@ -109,13 +111,14 @@ export const THEMES: Record<Theme, ThemeSettings> = {
   },
   neon: {
     mapStyle: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-    roadOpacity: 0.45,
+    tint: { land: "#0a0716", water: "#1c1a3d" },
+    roadOpacity: 0.55,
     dotRing: null,
     glow: true,
     trailAlphaScale: 1.8,
-    buildingColor: "#1a1828",
+    buildingColor: "#241d45",
     buildingOpacity: 0.85,
-    stationFill: [16, 18, 24, 255],
+    stationFill: [10, 7, 22, 255],
     stationRing: [214, 220, 236, 230],
     warning: [255, 180, 84, 255],
     labelColor: [186, 192, 210, 255],
@@ -151,13 +154,29 @@ export function color(theme: Theme, key: ColorKey): RGB {
   return PALETTES[theme][key];
 }
 
+/** WCAG relative luminance. */
+function luminance(rgb: RGB): number {
+  const [r, g, b] = rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+const MIN_CONTRAST = 4.5;
+
 /**
  * Inline style for a line badge filled with a line color. Light colors (such as
- * the dark theme's cream buses) get dark text so the line number stays readable.
+ * the dark theme's cream buses) get dark text; the rest are deepened until the
+ * white line number is readable (WCAG AA), keeping their hue.
  */
-export function badgeStyle([r, g, b]: RGB): string {
-  const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
-  return `--c: rgb(${r},${g},${b})${light ? "; --fg: #16181d; --fg-shadow: none" : ""}`;
+export function badgeStyle(rgb: RGB): string {
+  if (luminance(rgb) > 0.42) return `--c: rgb(${rgb.join(",")}); --fg: #16181d`;
+  let fill = rgb;
+  while (1.05 / (luminance(fill) + 0.05) < MIN_CONTRAST) {
+    fill = fill.map((v) => Math.round(v * 0.96)) as RGB;
+  }
+  return `--c: rgb(${fill.join(",")})`;
 }
 
 export interface ModeStyle {

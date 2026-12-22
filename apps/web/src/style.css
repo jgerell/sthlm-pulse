@@ -1,11 +1,15 @@
 :root {
   --bg: #0b0d12;
-  --panel: rgba(14, 17, 24, 0.72);
+  --panel: rgba(14, 17, 24, 0.76);
+  /* Where text sits over busy content with nothing blurred behind it. */
+  --panel-solid: #12151d;
   --border: rgba(255, 255, 255, 0.08);
   --text: #e8eaf0;
-  --muted: #8a90a0;
-  --faint: #5a6070;
+  --muted: #979dad;
+  /* For icons and marks only: too faint for text. */
+  --faint: #6b7182;
   --accent: #6ec48c;
+  --on-accent: #0c1710;
   --accent-rgb: 110, 196, 140;
   --warn: #d9a35a;
   --warn-rgb: 217, 163, 90;
@@ -16,7 +20,8 @@
   --attrib-bg: rgba(14, 17, 24, 0.6);
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
   /* Mirrored in main.ts for the map's padding. */
-  --sidebar-w: 300px;
+  --sidebar-w: 320px;
+  --chip-w: 38px;
   font-family: "Barlow", system-ui, -apple-system, sans-serif;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -25,15 +30,17 @@
 
 :root[data-theme="light"] {
   --bg: #f2f1ed;
-  --panel: rgba(255, 255, 255, 0.82);
+  --panel: rgba(255, 255, 255, 0.84);
+  --panel-solid: #ffffff;
   --border: rgba(20, 24, 32, 0.09);
   --text: #1c1f26;
-  --muted: #5f6470;
-  --faint: #9a9ea8;
-  --accent: #1f8f4e;
-  --accent-rgb: 31, 143, 78;
-  --warn: #b7741c;
-  --warn-rgb: 183, 116, 28;
+  --muted: #565b67;
+  --faint: #868a95;
+  --accent: #15713b;
+  --on-accent: #ffffff;
+  --accent-rgb: 21, 113, 59;
+  --warn: #85500a;
+  --warn-rgb: 133, 80, 10;
   --tint-rgb: 20, 24, 32;
   --ring: rgba(255, 255, 255, 0.95);
   --shadow: 0 10px 30px rgba(20, 24, 32, 0.12);
@@ -41,8 +48,48 @@
   color-scheme: light;
 }
 
+:root[data-theme="neon"] {
+  --bg: #0a0716;
+  --panel: rgba(16, 11, 34, 0.76);
+  --panel-solid: #140e29;
+  --border: rgba(190, 170, 255, 0.14);
+  --text: #f1eeff;
+  --muted: #a9a2c8;
+  --faint: #766f98;
+  --accent: #3ddc84;
+  --accent-rgb: 61, 220, 132;
+  --warn: #ffb454;
+  --warn-rgb: 255, 180, 84;
+  --tint-rgb: 205, 190, 255;
+  --ring: rgba(16, 11, 34, 0.9);
+  --attrib-bg: rgba(16, 11, 34, 0.7);
+}
+
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Read out, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 html,
@@ -58,7 +105,8 @@ body {
   inset: 0;
 }
 
-button {
+button,
+input {
   font: inherit;
   color: inherit;
   background: none;
@@ -92,62 +140,171 @@ button {
   transition: transform 0.3s var(--ease), visibility 0s 0.3s;
 }
 
-/* Lives outside the sidebar so it stays put while the sidebar slides. */
-.icon-button.sidebar-toggle {
+/* --- Masthead ------------------------------------------------------------ */
+
+/* The site's name, search and the settings toggle. A panel of its own over the
+   map, or the top of the sidebar when that is open. */
+.masthead {
   position: fixed;
   top: 14px;
   left: 14px;
   z-index: 3;
-  width: 28px;
-  height: 28px;
-  margin: 0;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  transition: background 0.15s, color 0.15s;
-}
-
-.icon-button.sidebar-toggle svg {
-  width: 17px;
-  height: 17px;
-  stroke-width: 1.6;
-}
-
-/* With the sidebar closed, the toggle floats over the map as a small chip. */
-:root[data-sidebar="collapsed"] .icon-button.sidebar-toggle {
-  width: 36px;
-  height: 36px;
-  border-color: var(--border);
-  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   background: var(--panel);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--shadow);
+}
+
+:root[data-sidebar="open"] .masthead {
+  width: calc(var(--sidebar-w) - 22px);
+  left: 10px;
+  border-color: transparent;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.masthead__name {
+  margin: 0 12px 0 8px;
+}
+
+:root[data-sidebar="open"] .masthead__name {
+  margin-right: auto;
+}
+
+.brand {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.05;
+}
+
+.tagline {
+  margin: 1px 0 0;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.masthead__about {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background 0.15s, color 0.15s;
+}
+
+.masthead__about:hover {
+  background: rgba(var(--tint-rgb), 0.08);
   color: var(--text);
 }
 
-.sidebar__header {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 56px;
-  padding: 0 18px 0 52px;
+/* --- Search -------------------------------------------------------------- */
+
+.search {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: min(320px, calc(100vw - 28px));
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow);
 }
+
+.search input {
+  width: 100%;
+  height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(var(--tint-rgb), 0.06);
+  font-size: 14px;
+  color: var(--text);
+  caret-color: var(--accent);
+}
+
+.search input::placeholder {
+  color: var(--muted);
+}
+
+.search ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search li {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.search li:hover,
+.search li[aria-selected="true"] {
+  background: rgba(var(--tint-rgb), 0.09);
+}
+
+.search li .pictogram {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.search b {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.search small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.search__empty {
+  margin: 0;
+  padding: 11px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* --- Sidebar content ----------------------------------------------------- */
 
 .sidebar__body {
   flex: 1;
   min-height: 0;
+  margin-top: 74px;
   overflow-y: auto;
-  padding: 8px 18px 18px;
+  padding: 4px 18px 18px;
   scrollbar-width: thin;
+  scrollbar-color: rgba(var(--tint-rgb), 0.25) transparent;
 }
 
 .icon-button {
   display: grid;
+  flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  margin: -4px -6px -4px 0;
-  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
   color: var(--muted);
   transition: background 0.15s, color 0.15s;
 }
@@ -158,8 +315,8 @@ button {
 }
 
 .icon-button svg {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -167,24 +324,11 @@ button {
   stroke-linejoin: round;
 }
 
-.brand {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
 
 /* --- Toggle groups ------------------------------------------------------- */
 
 .group + .group {
-  margin-top: 22px;
-}
-
-/* Information rather than settings, so it comes last, set apart. */
-.group--info {
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
+  margin-top: 26px;
 }
 
 .group__head {
@@ -196,23 +340,18 @@ button {
 
 .group__title {
   margin: 0;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted);
 }
 
 /* Column labels over the toggle chips. */
 .group__cols {
   display: grid;
-  grid-template-columns: repeat(2, 36px);
+  grid-template-columns: repeat(2, var(--chip-w));
   gap: 6px;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
+  font-size: 12px;
   text-align: center;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .group__list {
@@ -225,7 +364,7 @@ button {
 
 .mode {
   display: grid;
-  grid-template-columns: 34px 1fr 36px 36px;
+  grid-template-columns: 34px 1fr var(--chip-w) var(--chip-w);
   align-items: center;
   column-gap: 6px;
   padding: 9px 0;
@@ -277,12 +416,12 @@ button {
 }
 
 .mode__label {
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 .mode__count {
-  font-size: 11.5px;
-  color: var(--faint);
+  font-size: 12px;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -300,7 +439,7 @@ button {
 .mode.is-off .mode__tile,
 .mode.is-off .mode__icon,
 .mode.is-off .mode__text {
-  opacity: 0.4;
+  opacity: 0.55;
 }
 
 /* Map options have one toggle, in the last column, tinted with the text color. */
@@ -339,7 +478,7 @@ button {
   height: 28px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  color: var(--faint);
+  color: var(--muted);
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
@@ -358,11 +497,6 @@ button {
   background: color-mix(in srgb, var(--c) 24%, transparent);
 }
 
-.chip:focus-visible {
-  outline: 2px solid rgba(var(--accent-rgb), 0.6);
-  outline-offset: 2px;
-}
-
 .chip svg {
   width: 19px;
   height: 19px;
@@ -375,43 +509,53 @@ button {
 /* --- Today in figures ---------------------------------------------------- */
 
 .stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
 
+.stats li + li {
+  border-top: 1px solid var(--border);
+}
+
 .stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: rgba(var(--tint-rgb), 0.03);
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 12px;
+  align-items: baseline;
+  width: 100%;
+  padding: 8px 0;
+  text-align: left;
 }
 
 .stat__label {
-  font-size: 11px;
-  color: var(--muted);
+  font-size: 13px;
 }
 
 .stat__value {
-  overflow: hidden;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.2;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat__sub {
-  font-size: 11px;
+  grid-column: 1 / -1;
+  font-size: 12px;
   line-height: 1.3;
-  color: var(--faint);
+  color: var(--muted);
+}
+
+/* Figures that lead to what they're about on the map. */
+.stat--link .stat__value {
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--tint-rgb), 0.35);
+  text-underline-offset: 4px;
+}
+
+.stat--link:hover .stat__value {
+  color: var(--accent);
+  text-decoration-color: currentColor;
 }
 
 /* --- Player -------------------------------------------------------------- */
@@ -424,10 +568,13 @@ button {
   left: 50%;
   z-index: 1;
   display: grid;
+  grid-template-areas:
+    "now timeline replay"
+    "now timeline speed";
   grid-template-columns: auto 1fr auto;
   align-items: center;
-  gap: 26px;
-  width: min(780px, calc(100vw - var(--sidebar-w) - 48px));
+  gap: 8px 26px;
+  width: min(820px, calc(100vw - var(--sidebar-w) - 48px));
   padding: 14px 20px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -454,6 +601,40 @@ button {
   transform: translate(-50%, calc(100% + 48px));
 }
 
+/* A line above the strip: a hint, a heads-up or the day replay's captions. */
+.note {
+  position: absolute;
+  bottom: calc(100% + 22px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: 100%;
+  padding: 9px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-wrap: balance;
+  transform: translateX(-50%);
+  transition: opacity 0.35s var(--ease), transform 0.35s var(--ease), visibility 0s;
+}
+
+.note[data-empty] {
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 8px);
+  transition: opacity 0.25s, transform 0.25s, visibility 0s 0.25s;
+}
+
+.note .icon-button {
+  margin: -4px -8px -4px 0;
+}
+
 /* A small handle on the strip's top edge that hides it. */
 .player__hide {
   position: absolute;
@@ -461,8 +642,8 @@ button {
   left: 50%;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 22px;
+  width: 44px;
+  height: 24px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--panel);
@@ -533,17 +714,49 @@ button {
   stroke-linejoin: round;
 }
 
-.player__hide:focus-visible,
-.player-show:focus-visible {
-  outline: 2px solid rgba(var(--accent-rgb), 0.6);
-  outline-offset: 2px;
-}
-
 .player__now {
+  grid-area: now;
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 140px;
+}
+
+/* The invitation: the whole day in a minute. */
+.replay {
+  grid-area: replay;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--on-accent);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.replay:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--text));
+}
+
+.replay.is-active {
+  background: rgba(var(--tint-rgb), 0.12);
+  color: var(--text);
+}
+
+.replay svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* Play/pause: the round button beside the clock. */
@@ -570,11 +783,6 @@ button {
   color: var(--accent);
 }
 
-.play:focus-visible {
-  outline: 2px solid rgba(var(--accent-rgb), 0.6);
-  outline-offset: 2px;
-}
-
 .play svg {
   width: 16px;
   height: 16px;
@@ -585,10 +793,11 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
   padding: 3px 8px;
-  margin: -3px 0 -3px -8px;
+  margin: -5px 0 -5px -8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--accent);
 }
@@ -641,6 +850,10 @@ button {
   color: var(--muted);
 }
 
+.total {
+  white-space: nowrap;
+}
+
 .total strong {
   color: var(--text);
   font-weight: 500;
@@ -650,7 +863,8 @@ button {
 /* --- Timeline ------------------------------------------------------------ */
 
 .timeline {
-  --thumb: 12px;
+  --thumb: 14px;
+  grid-area: timeline;
   position: relative;
 }
 
@@ -683,8 +897,9 @@ button {
 .timeline__slider {
   display: block;
   width: 100%;
-  height: 18px;
-  margin: -6px 0 0;
+  height: 24px;
+  margin: -9px 0 0;
+  padding: 0;
   background: none;
   cursor: pointer;
   appearance: none;
@@ -707,7 +922,7 @@ button {
   -webkit-appearance: none;
   width: var(--thumb);
   height: var(--thumb);
-  margin-top: -5px;
+  margin-top: -6px;
   border-radius: 50%;
   background: var(--text);
   box-shadow: 0 0 0 3px var(--ring);
@@ -733,16 +948,20 @@ button {
 }
 
 .timeline__slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3px var(--ring), 0 0 0 5px rgba(var(--tint-rgb), 0.5);
+  box-shadow: 0 0 0 3px var(--ring), 0 0 0 5px var(--accent);
+}
+
+.timeline__slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px var(--ring), 0 0 0 5px var(--accent);
 }
 
 .timeline__ticks {
   display: flex;
   justify-content: space-between;
-  margin: 2px calc(var(--thumb) / 2 - 6px) 0;
-  font-size: 10px;
+  margin: -2px calc(var(--thumb) / 2 - 7px) 0;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* --- Speed and theme ----------------------------------------------------- */
@@ -759,6 +978,7 @@ button {
 }
 
 .speed {
+  grid-area: speed;
   grid-template-columns: repeat(4, 44px);
 }
 
@@ -800,6 +1020,7 @@ button {
   padding: 16px 16px 14px;
   overflow-y: auto;
   scrollbar-width: thin;
+  scrollbar-color: rgba(var(--tint-rgb), 0.25) transparent;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -821,6 +1042,7 @@ button {
 }
 
 .vehicle__badge {
+  align-self: start;
   min-width: 40px;
   padding: 5px 9px;
   border-radius: 8px;
@@ -830,7 +1052,6 @@ button {
   font-weight: 600;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  text-shadow: var(--fg-shadow, 0 1px 1px rgba(0, 0, 0, 0.2));
 }
 
 /* GPS vehicles have no line number, so their badge shows the pictogram. */
@@ -849,19 +1070,29 @@ button {
 }
 
 .vehicle__dest {
-  font-size: 15px;
-  font-weight: 500;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
   line-height: 1.2;
 }
 
+/* Focused when the card opens, to be read out; it isn't a control. */
+.vehicle__dest:focus {
+  outline: none;
+}
+
 .vehicle__mode {
-  margin-top: 2px;
-  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin-top: 3px;
+  font-size: 13px;
   color: var(--muted);
 }
 
 .vehicle__close {
   align-self: start;
+  margin: -5px -7px 0 0;
 }
 
 .vehicle__status {
@@ -889,11 +1120,12 @@ button {
   gap: 6px;
   width: 100%;
   margin-top: 10px;
+  min-height: 34px;
   padding: 7px 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: rgba(var(--tint-rgb), 0.04);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text);
   transition: background 0.15s, border-color 0.15s;
@@ -973,16 +1205,16 @@ button {
 .vehicle__more {
   padding: 3px 0 0 18px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .vehicle__foot {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* --- Station card -------------------------------------------------------- */
@@ -1001,9 +1233,6 @@ button {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
   color: var(--muted);
 }
 
@@ -1043,18 +1272,15 @@ button {
   display: flex;
   justify-content: space-between;
   margin-top: 3px;
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .station__heading {
-  margin: 16px 0 6px;
-  font-size: 11px;
+  margin: 18px 0 6px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted);
 }
 
 .departures {
@@ -1069,6 +1295,7 @@ button {
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-height: 32px;
   padding: 5px 8px;
   border-radius: 8px;
   text-align: left;
@@ -1089,7 +1316,6 @@ button.departure:hover {
   font-weight: 600;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  text-shadow: var(--fg-shadow, 0 1px 1px rgba(0, 0, 0, 0.2));
 }
 
 .departure__dest {
@@ -1105,7 +1331,7 @@ button.departure:hover {
 
 .station__empty {
   margin: 0;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .station__lines {
@@ -1117,7 +1343,7 @@ button.departure:hover {
 .station__more {
   padding: 2px 4px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* --- Realtime ------------------------------------------------------------ */
@@ -1141,13 +1367,13 @@ button.departure:hover {
 
 .departure__late {
   margin-right: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--warn);
 }
 
 .departure.is-canceled .departure__dest {
   text-decoration: line-through;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .departure__canceled {
@@ -1156,31 +1382,72 @@ button.departure:hover {
 
 /* --- Disruptions --------------------------------------------------------- */
 
-/* In the vehicle and station cards. */
+/* In the vehicle and station cards: one row that opens to all of them. */
 .card-alerts {
+  margin-top: 14px;
+  border-radius: 10px;
+  background: rgba(var(--tint-rgb), 0.06);
+}
+
+.card-alerts.is-acute {
+  background: rgba(var(--warn-rgb), 0.13);
+}
+
+.card-alerts__toggle {
+  display: grid;
+  grid-template-columns: 16px 1fr 18px;
+  gap: 9px;
+  align-items: center;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.card-alerts__toggle:hover {
+  background: rgba(var(--tint-rgb), 0.05);
+}
+
+.card-alerts__toggle .alert-tile {
+  margin: 0;
+}
+
+.chevron {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s var(--ease);
+}
+
+[aria-expanded="true"] > .chevron {
+  transform: rotate(180deg);
+}
+
+.card-alerts ul {
+  margin: 0;
+  padding: 0 10px 6px;
   list-style: none;
-  margin: 12px 0 0;
-  padding: 0;
 }
 
 .card-alert {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(var(--tint-rgb), 0.05);
-  font-size: 12px;
-}
-
-.card-alert + .card-alert {
-  margin-top: 6px;
-}
-
-.card-alert.is-acute {
-  background: rgba(var(--warn-rgb), 0.12);
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
 }
 
 .card-alert strong {
   display: block;
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.card-alert p {
+  margin: 1px 0 0;
+  line-height: 1.4;
 }
 
 /* A disruption: its icon on the left, then the text. */
@@ -1200,7 +1467,8 @@ button.departure:hover {
   color: var(--muted);
 }
 
-.is-acute > .alert-tile {
+.is-acute > .alert-tile,
+.card-alerts.is-acute > .card-alerts__toggle > .alert-tile {
   color: var(--warn);
 }
 
@@ -1210,53 +1478,97 @@ button.departure:hover {
   margin: 0;
 }
 
-/* The kind of disruption, e.g. "Förseningar" or "Flyttad hållplats". */
-.alert-tag {
-  display: inline-block;
-  margin-top: 3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(var(--tint-rgb), 0.08);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.is-acute .alert-tag {
-  background: rgba(var(--warn-rgb), 0.16);
-  color: var(--warn);
-}
-
-/* Two lines until opened, so the departures keep their room. */
-.card-alert p {
+/* Two lines until opened. */
+.card-alert p.card-alert__text {
   display: -webkit-box;
-  margin: 4px 0 0;
+  margin-top: 4px;
   overflow: hidden;
   color: var(--muted);
-  line-height: 1.4;
   white-space: pre-line;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
 
-.card-alert p.is-open {
+.card-alert p.card-alert__text.is-open {
   display: block;
 }
 
 .card-alert__more {
-  margin-top: 3px;
+  min-height: 24px;
   padding: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--text);
   text-decoration: underline;
-  text-decoration-color: rgba(var(--tint-rgb), 0.3);
+  text-decoration-color: rgba(var(--tint-rgb), 0.35);
   text-underline-offset: 3px;
 }
 
 .card-alert__more:hover {
   text-decoration-color: currentColor;
+}
+
+.card-error p {
+  margin: 14px 0 0;
+}
+
+/* --- About --------------------------------------------------------------- */
+
+.about__mark {
+  align-self: start;
+  width: 14px;
+  height: 14px;
+  margin: 4px 4px 0;
+  border: 1.5px solid var(--text);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.about {
+  line-height: 1.5;
+}
+
+.about p {
+  margin: 12px 0 0;
+}
+
+.about .station__heading + p {
+  margin-top: 0;
+}
+
+.about a {
+  color: var(--accent);
+  font-weight: 500;
+  text-underline-offset: 3px;
+}
+
+.about__keys {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+}
+
+.about__keys div {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+}
+
+.about__keys dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+.about__keys kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: rgba(var(--tint-rgb), 0.07);
+  font: inherit;
+  font-size: 12px;
+}
+
+.about__by {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 
 /* Hovering a warning icon on the map. */
@@ -1265,9 +1577,7 @@ button.departure:hover {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--panel);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  background: var(--panel-solid);
   box-shadow: var(--shadow);
   font-family: "Barlow", system-ui, sans-serif;
   font-size: 12px;
@@ -1290,16 +1600,15 @@ button.departure:hover {
   margin-top: 6px;
 }
 
-.map-tooltip .alert-tag {
-  margin: 0 0 0 4px;
+.map-tooltip b {
+  font-weight: 600;
 }
 
-.map-tooltip__more,
 .map-tooltip__hint {
   display: block;
   margin-top: 6px;
-  font-size: 11px;
-  color: var(--faint);
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* --- Loading ------------------------------------------------------------- */
@@ -1321,7 +1630,12 @@ button.departure:hover {
 
 .loading.is-hidden {
   opacity: 0;
-  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.8s ease, visibility 0s 0.8s;
+}
+
+.loading.is-hidden .loading__pulse {
+  animation-play-state: paused;
 }
 
 .loading__pulse {
@@ -1334,21 +1648,30 @@ button.departure:hover {
 
 /* --- Map controls -------------------------------------------------------- */
 
-.maplibregl-ctrl-attrib {
-  background: var(--attrib-bg) !important;
-  color: var(--faint);
+/* The credits have to stay readable; MapLibre's own compact style is black. */
+.maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact {
+  background: var(--attrib-bg);
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--muted);
 }
 
-.maplibregl-ctrl-attrib a {
-  color: var(--muted) !important;
+.maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact a {
+  color: var(--text);
 }
 
-.maplibregl-ctrl-attrib-button {
-  filter: invert(1) opacity(0.6);
+.maplibregl-map .maplibregl-ctrl-attrib-button {
+  filter: invert(1) opacity(0.75);
 }
 
-:root[data-theme="light"] .maplibregl-ctrl-attrib-button {
-  filter: opacity(0.6);
+:root[data-theme="light"] .maplibregl-map .maplibregl-ctrl-attrib-button {
+  filter: opacity(0.7);
+}
+
+/* The canvas has its outline switched off, but arrow keys pan it, so show it. */
+.maplibregl-canvas:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: -3px;
 }
 
 /* --- Medium screens ------------------------------------------------------ */
@@ -1357,36 +1680,100 @@ button.departure:hover {
    screen below ~820px), the timeline moves to a row of its own below the
    clock and speeds, so it keeps its width. */
 @media (max-width: 1100px) {
-  :root:not([data-sidebar="collapsed"]) .player {
+  :root[data-sidebar="open"] .player {
+    grid-template-areas:
+      "now replay"
+      "now speed"
+      "timeline timeline";
     grid-template-columns: 1fr auto;
-    gap: 10px 16px;
-  }
-
-  :root:not([data-sidebar="collapsed"]) .player .timeline {
-    grid-column: 1 / -1;
-  }
-
-  :root:not([data-sidebar="collapsed"]) .speed {
-    grid-row: 1;
-    grid-column: 2;
-    align-self: start;
+    gap: 8px 16px;
   }
 }
 
 @media (max-width: 820px) {
   .player {
+    grid-template-areas:
+      "now replay"
+      "now speed"
+      "timeline timeline";
     grid-template-columns: 1fr auto;
-    gap: 10px 16px;
+    gap: 8px 16px;
+  }
+}
+
+/* --- Touch --------------------------------------------------------------- */
+
+/* Fingers need 44 px; so do small screens, whatever points at them. */
+@media (pointer: coarse), (max-width: 640px) {
+  :root {
+    --chip-w: 44px;
   }
 
-  .player .timeline {
-    grid-column: 1 / -1;
+  .icon-button,
+  .play {
+    width: 44px;
+    height: 44px;
   }
 
-  .speed {
-    grid-row: 1;
-    grid-column: 2;
-    align-self: start;
+  .masthead {
+    padding: 3px;
+  }
+
+  .masthead__about,
+  .chip,
+  .replay,
+  .speed button,
+  .themes button,
+  .search input,
+  .vehicle__follow,
+  .card-alerts__toggle,
+  .card-alert__more,
+  .departure,
+  .live,
+  .player-show {
+    min-height: 44px;
+  }
+
+  .masthead__about,
+  .speed button,
+  .themes button {
+    min-width: 44px;
+  }
+
+  .live {
+    margin-block: -14px;
+  }
+
+  .timeline {
+    --thumb: 20px;
+  }
+
+  .timeline__slider {
+    height: 44px;
+    margin-top: -22px;
+  }
+
+  .timeline__slider::-webkit-slider-thumb {
+    margin-top: -9px;
+  }
+
+  .timeline__ticks {
+    margin-top: -10px;
+  }
+
+  /* The handle keeps its size but takes touches from well around it. */
+  .player__hide::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px -8px;
+  }
+
+  .note .icon-button {
+    margin: -10px -14px -10px 0;
+  }
+
+  .vehicle__close {
+    margin: -10px -12px -4px 0;
   }
 }
 
@@ -1394,9 +1781,12 @@ button.departure:hover {
 
 @media (max-width: 640px) {
   /* The sidebar becomes a drawer over the map, the player spans the bottom,
-     and the vehicle card moves to the top below the toggle. */
+     and the vehicle card moves to the top below the masthead. */
+  :root {
+    --sidebar-w: min(330px, 88vw);
+  }
+
   .sidebar {
-    --sidebar-w: min(300px, 86vw);
     box-shadow: var(--shadow);
   }
 
@@ -1404,22 +1794,32 @@ button.departure:hover {
     box-shadow: none;
   }
 
-  :root[data-sidebar="collapsed"] .icon-button.sidebar-toggle {
+  .masthead,
+  :root[data-sidebar="open"] .masthead {
     top: 12px;
     left: 12px;
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
+  }
+
+  :root[data-sidebar="open"] .masthead {
+    width: calc(var(--sidebar-w) - 24px);
+  }
+
+  .masthead__name {
+    margin: 0 4px 0 2px;
   }
 
   .player,
-  :root[data-sidebar="collapsed"] .player {
+  :root[data-sidebar] .player {
     left: 12px;
     right: 12px;
     bottom: 40px;
-    gap: 10px 12px;
+    grid-template-areas:
+      "now replay"
+      "timeline timeline"
+      "speed speed";
+    gap: 12px;
     width: auto;
-    padding: 12px 14px;
+    padding: 14px;
     transform: none;
   }
 
@@ -1437,6 +1837,7 @@ button.departure:hover {
 
   .player__now {
     min-width: 0;
+    gap: 10px;
   }
 
   .clock {
@@ -1444,19 +1845,47 @@ button.departure:hover {
   }
 
   .speed {
-    grid-template-columns: repeat(4, 40px);
+    grid-template-columns: repeat(4, 1fr);
   }
 
-  .play {
-    width: 34px;
-    height: 34px;
+  .note {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .vehicle {
-    top: 64px;
+    top: 74px;
     left: 12px;
     right: 12px;
     width: auto;
-    max-height: 45vh;
+    max-height: calc(100dvh - 74px - 330px);
+    min-height: 120px;
+  }
+
+  :root[data-player="hidden"] .vehicle {
+    max-height: calc(100dvh - 74px - 110px);
+  }
+}
+
+@media (max-width: 380px) {
+  .replay svg {
+    display: none;
+  }
+
+  .clock {
+    font-size: 26px;
+  }
+}
+
+/* --- Reduced motion ------------------------------------------------------ */
+
+/* The map still moves (that's the content, and it can be paused), but the
+   interface stops sliding and pulsing. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

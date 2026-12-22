@@ -2,6 +2,7 @@
 // today, when during the day, and the next departures from the current time
 // (with realtime delays when there are any).
 import { MODE_BITS, type Mode, type Route, type StationDetails } from "./api";
+import { cardHeader } from "./card";
 import { escapeHtml, formatHm } from "./format";
 import { badgeStyle, color, colorKey, MODES, type Theme } from "./palette";
 
@@ -27,6 +28,8 @@ function firstDeparture(departures: number[], t: number): number {
   }
   return lo;
 }
+
+export const STATION_ICON = `<span class="station__icon" aria-hidden="true"></span>`;
 
 export interface Realtime {
   /** Seconds late, or undefined without realtime data for the trip. */
@@ -84,7 +87,6 @@ export function stationCardHtml(
   routes: Route[],
   theme: Theme,
   t: number,
-  close: string,
   /** Whether a trip's vehicle is loaded, so its departure can open the vehicle card. */
   canSelect: (trip: number) => boolean,
   rt: Realtime,
@@ -114,10 +116,10 @@ export function stationCardHtml(
     const late = Math.round(d.delay / 60);
     const when = d.canceled
       ? `<span class="departure__canceled">Inställd</span>`
-      : `${late > 0 ? `<span class="departure__late">+${late}</span>` : ""}${countdown(d.time, t)}`;
-    return `<li><${tag} class="departure${d.canceled ? " is-canceled" : ""}" data-trip="${d.trip}" style="${badge(d.route)}">
-        <span class="departure__line">${escapeHtml(routes[d.route]!.name)}</span>
-        <span class="departure__dest">${escapeHtml(details.headsigns[d.headsign]!)}</span>
+      : `${late > 0 ? `<span class="departure__late"><span aria-hidden="true">+${late}</span><span class="sr-only">${late} min sen,</span></span> ` : ""}${countdown(d.time, t)}`;
+    return `<li data-key="${d.trip}"><${tag} class="departure${d.canceled ? " is-canceled" : ""}" data-trip="${d.trip}" style="${badge(d.route)}">
+        <span class="departure__line">${escapeHtml(routes[d.route]!.name)}</span> 
+        <span class="departure__dest">${escapeHtml(details.headsigns[d.headsign]!)}</span> 
         <span class="departure__when">${when}</span>
       </${tag}></li>`;
   });
@@ -129,27 +131,21 @@ export function stationCardHtml(
     .join("");
   const moreLines = details.lines.length - LINES_SHOWN;
 
-  return `<header class="vehicle__header">
-      <span class="station__icon" aria-hidden="true"></span>
-      <div class="vehicle__title">
-        <div class="vehicle__dest">${escapeHtml(details.name)}</div>
-        <div class="vehicle__mode">${modes}</div>
-      </div>
-      ${close}
-    </header>
+  return `${cardHeader(STATION_ICON, details.name, modes)}
     ${alerts}
+    <h3 class="station__heading">Nästa avgångar</h3>
+    ${rows.length
+      ? `<ol class="departures">${rows.join("")}</ol>`
+      : `<p class="station__empty">Inga fler avgångar de närmaste timmarna.</p>`}
+    <h3 class="station__heading">Under dagen</h3>
     <div class="station__stat">
       <strong>${details.total.toLocaleString("sv-SE")}</strong>
-      <span>fordon passerar idag</span>
+      <span>fordon stannar här idag</span>
     </div>
     <div class="station__hours" aria-hidden="true">${bars}</div>
     <div class="station__ticks" aria-hidden="true">
       <span>00</span><span>06</span><span>12</span><span>18</span><span>24</span>
     </div>
-    <h3 class="station__heading">Nästa avgångar</h3>
-    ${rows.length
-      ? `<ol class="departures">${rows.join("")}</ol>`
-      : `<p class="station__empty">Inga fler avgångar idag</p>`}
     <h3 class="station__heading">Linjer</h3>
     <div class="station__lines">${lines}${moreLines > 0 ? `<span class="station__more">+${moreLines}</span>` : ""}</div>
     <footer class="vehicle__foot">${live ? "Avgångar enligt realtid" : "Enligt tidtabell"}</footer>`;

@@ -1,6 +1,7 @@
 // Trafikverket's road ferries (Vaxholmsleden, Ljusteröleden...). They run to a
 // timetable, so like SL's vehicles they follow the clock when scrubbing.
 import type { Ferries } from "./api";
+import { cardHeader, followButton } from "./card";
 import { escapeHtml, formatHm } from "./format";
 import { ROAD_FERRY_PICTOGRAM } from "./pictograms";
 
@@ -54,18 +55,13 @@ function cumulative(path: [number, number][]): number[] {
   return out;
 }
 
-export function ferryCardHtml(trip: FerryTrip, badge: string, close: string): string {
-  return `<header class="vehicle__header">
-      <span class="vehicle__badge live__badge" style="${badge}">${ROAD_FERRY_PICTOGRAM}</span>
-      <div class="vehicle__title">
-        <div class="vehicle__dest">${escapeHtml(trip.route)}</div>
-        <div class="vehicle__mode">${escapeHtml(trip.from)} → ${escapeHtml(trip.to)}</div>
-      </div>
-      ${close}
-    </header>
+export function ferryCardHtml(trip: FerryTrip, badge: string, following: boolean): string {
+  const icon = `<span class="vehicle__badge live__badge" style="${badge}">${ROAD_FERRY_PICTOGRAM}</span>`;
+  return `${cardHeader(icon, trip.route, `${escapeHtml(trip.from)} → ${escapeHtml(trip.to)}`)}
     <div class="vehicle__status">
       Avgick <strong>${formatHm(trip.start)}</strong>
       <span class="vehicle__eta">framme ${formatHm(trip.end)}</span>
     </div>
-    <footer class="vehicle__foot">Trafikverkets vägfärjor · enligt tidtabell</footer>`;
+    ${followButton(following, "färjan")}
+    <footer class="vehicle__foot">Trafikverkets vägfärjor, enligt tidtabell</footer>`;
 }

@@ -25,6 +25,8 @@ Trafiklab, Trafikverket and AISStream. Deployed with Docker and Caddy.
 - **Road ferries.** Trafikverket's yellow ferries in the archipelago and on
   Mälaren (Vaxholmsleden, Ljusteröleden, Ekeröleden and more), from their
   timetable.
+- **The day in 80 seconds.** Play the whole day from four in the morning, with
+  captions from today's timetable: the first metro, the first boat, the peak.
 - **Realtime delays.** Each trip is shifted by how late it is running, and
   canceled trips disappear.
 - **Time travel.** Scrub to any time of day, pause, or play at 10×, 60× or
@@ -32,12 +34,17 @@ Trafiklab, Trafikverket and AISStream. Deployed with Docker and Caddy.
 - **Vehicles and stations.** Click a vehicle to see its line, next stops and
   delay, and follow it across the map. Click a station to see its next
   departures and how many vehicles pass it today, hour by hour.
+- **Search and sharing.** Find a station or line by name. The view, time and
+  station are kept in the address, so any moment can be shared as a link.
 - **Disruptions.** Stations with active disruptions get a warning icon.
 - **Today in figures.** Trips, distance driven, peak time, the busiest
-  station and line, and how much of the traffic is on time right now.
+  station and line, and how much of the traffic is on time right now. Click a
+  figure to go to it on the map.
+- **Keyboard and screen readers.** Everything but picking a single dot works
+  without a mouse, and the interface respects reduced motion.
 - **Themes.** Dark, light and neon, or follow the system setting.
 
-![The live map on a Saturday morning, with the sidebar and time controls](docs/screenshot.png)
+![The map in the morning rush, with the day's figures and the time controls](docs/screenshot.png)
 
 ## How it works
 

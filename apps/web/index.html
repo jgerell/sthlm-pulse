@@ -22,14 +22,31 @@
           document.documentElement.dataset.player = "hidden";
         }
       } catch {}
-      // Same for the sidebar. Small screens always start with it closed.
+      // The settings start closed, so the map leads. Small screens never reopen them.
+      document.documentElement.dataset.sidebar = "collapsed";
       try {
-        if (innerWidth <= 640 || localStorage.getItem("sthlm-pulse:sidebar") === "collapsed") {
-          document.documentElement.dataset.sidebar = "collapsed";
+        if (innerWidth > 640 && localStorage.getItem("sthlm-pulse:sidebar") === "open") {
+          document.documentElement.dataset.sidebar = "open";
         }
       } catch {}
     </script>
-    <title>sthlm pulse</title>
+    <title>sthlm pulse: Stockholms kollektivtrafik i rörelse</title>
+    <meta
+      name="description"
+      content="Se all kollektivtrafik i Stockholm röra sig på en karta: varje tunnelbana, buss, pendeltåg, spårvagn och båt, i realtid eller hela dygnet på en dryg minut."
+    />
+    <!-- Link previews need absolute addresses: change these when the site gets a domain. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="sv_SE" />
+    <meta property="og:url" content="http://9.205.248.168/" />
+    <meta property="og:title" content="sthlm pulse" />
+    <meta property="og:description" content="All kollektivtrafik i Stockholm, i rörelse på en karta." />
+    <meta property="og:image" content="http://9.205.248.168/preview.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Karta över Stockholm med lysande spår efter tåg, bussar och båtar" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -38,29 +55,76 @@
     />
   </head>
   <body>
-    <div id="map"></div>
+    <header class="masthead">
+      <button
+        class="icon-button"
+        id="sidebar-toggle"
+        type="button"
+        aria-controls="sidebar"
+        aria-expanded="false"
+        aria-label="Visa inställningar och siffror"
+        title="Visa inställningar och siffror"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path d="M9.5 4v16" />
+        </svg>
+      </button>
+      <div class="masthead__name">
+        <h1 class="brand">sthlm pulse</h1>
+        <p class="tagline">Stockholms trafik i rörelse</p>
+      </div>
+      <button
+        class="icon-button"
+        id="reset-view"
+        type="button"
+        aria-label="Återställ kartvyn"
+        title="Återställ kartvyn"
+        hidden
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15" />
+          <circle cx="12" cy="12" r="2" />
+        </svg>
+      </button>
+      <button
+        class="icon-button"
+        id="search-toggle"
+        type="button"
+        aria-controls="search"
+        aria-expanded="false"
+        aria-label="Sök hållplats eller linje"
+        title="Sök hållplats eller linje (/)"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="m15.5 15.5 4.5 4.5" /></svg>
+      </button>
+      <button class="masthead__about" id="about-open" type="button">Om</button>
 
-    <button
-      class="icon-button sidebar-toggle"
-      id="sidebar-toggle"
-      type="button"
-      aria-controls="sidebar"
-      aria-expanded="true"
-      aria-label="Fäll in panelen"
-      title="Fäll in panelen"
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="3" />
-        <path d="M9.5 4v16" />
-      </svg>
-    </button>
+      <div class="search" id="search" role="search" hidden>
+        <input
+          id="search-input"
+          type="search"
+          role="combobox"
+          aria-label="Sök hållplats eller linje"
+          aria-autocomplete="list"
+          aria-controls="search-list"
+          aria-expanded="false"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Slussen, Kista, linje 14…"
+        />
+        <ul id="search-list" role="listbox" aria-label="Träffar" hidden></ul>
+        <p class="search__empty" id="search-empty" role="status" hidden>Ingen hållplats eller linje heter så.</p>
+      </div>
+    </header>
 
-    <aside class="sidebar" id="sidebar">
-      <header class="sidebar__header">
-        <span class="brand">sthlm pulse</span>
-      </header>
-
+    <aside class="sidebar" id="sidebar" aria-label="Siffror och inställningar">
       <div class="sidebar__body">
+        <section class="group">
+          <h2 class="group__title">Idag i siffror</h2>
+          <ul class="stats" id="stats"></ul>
+        </section>
+
         <section class="group">
           <div class="group__head">
             <h2 class="group__title">SL</h2>
@@ -69,7 +133,7 @@
           <ul class="group__list" id="modes"></ul>
         </section>
 
-        <!-- Traffic outside SL, placed by GPS and shown in live mode only. -->
+        <!-- Traffic outside SL. Trains and ships are placed by GPS and only show in live mode. -->
         <section class="group">
           <div class="group__head">
             <h2 class="group__title">Övrig trafik</h2>
@@ -87,17 +151,23 @@
           <h2 class="group__title">Utseende</h2>
           <div class="themes" id="theme-options" role="group" aria-label="Tema"></div>
         </section>
-
-        <!-- Information rather than settings, so it comes last, set apart. -->
-        <section class="group group--info">
-          <h2 class="group__title">Idag i siffror</h2>
-          <ul class="stats" id="stats"></ul>
-        </section>
       </div>
     </aside>
 
+    <main id="map"></main>
+
+    <aside class="vehicle" id="vehicle" aria-labelledby="card-title" hidden></aside>
+
     <!-- Time controls float over the map so they stay visible with the sidebar closed. -->
     <section class="player" id="player" aria-label="Tid">
+      <!-- Hints and the day replay's captions. -->
+      <div class="note" id="note" data-empty>
+        <span id="note-text" role="status"></span>
+        <button class="icon-button" id="note-close" type="button" aria-label="Stäng tipset" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </div>
+
       <button
         class="player__hide"
         id="player-hide"
@@ -117,7 +187,7 @@
             <i></i><span>Live</span>
           </button>
           <div class="clock" id="clock">--:--:--</div>
-          <div class="total"><strong id="total">0</strong> fordon i trafik</div>
+          <div class="total"><strong id="total">0</strong> fordon på kartan</div>
         </div>
       </div>
 
@@ -138,11 +208,16 @@
         </div>
       </div>
 
+      <button class="replay" id="replay" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3M4.5 12 2.4 9.6M4.5 12l2.6-1.9" /><path d="M12 8v4.3l2.8 1.7" /></svg>
+        <span>Spela upp dygnet</span>
+      </button>
+
       <div class="speed" role="group" aria-label="Uppspelningshastighet">
-        <button data-speed="1" class="is-active">1×</button>
-        <button data-speed="10">10×</button>
-        <button data-speed="60">60×</button>
-        <button data-speed="300">300×</button>
+        <button type="button" data-speed="1" class="is-active" aria-pressed="true">1×</button>
+        <button type="button" data-speed="10" aria-pressed="false">10×</button>
+        <button type="button" data-speed="60" aria-pressed="false">60×</button>
+        <button type="button" data-speed="300" aria-pressed="false">300×</button>
       </div>
     </section>
 
@@ -159,9 +234,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14.5 6-6 6 6" /></svg>
     </button>
 
-    <aside class="vehicle" id="vehicle" aria-live="polite" hidden></aside>
-
-    <div class="loading" id="loading">
+    <div class="loading" id="loading" role="status">
       <div class="loading__pulse"></div>
       <span>Laddar Stockholms kollektivtrafik…</span>
     </div>
