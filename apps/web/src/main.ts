@@ -2189,6 +2189,7 @@ function nearbyCars(): PlacedCar[] {
   const onRails = state.selected !== null && riddenKind !== "bus" && riddenKind !== "ferry";
   for (const trip of state.visibleTrips) {
     if (isNearRide(positionAt(trip, state.simTime))) add(trip, state.simTime, tripBuild(trip), DECK_M * (ferryAt(trip, state.simTime)?.up ?? 0), trip.mode, onRails && trip.colorKey === ride?.colorKey);
+      if (!settled && ridden && kind === "metro" && riddenKind === "metro" && ride!.tunnel.hides(car, ridden, ride!.time())) continue;
   }
   for (const ferry of ferryDots()) {
     if (isNearRide(positionAt(ferry, state.simTime))) add(ferry, state.simTime, ferry.bus ? BUILDS.roadFerryWithBus : BUILDS.roadFerry);

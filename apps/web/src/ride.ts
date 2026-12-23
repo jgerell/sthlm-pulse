@@ -250,7 +250,7 @@ export function createRideCamera(map: MapLibreMap, build: Build, kind?: Traffic)
       const fromUp = pose ? blend(eyeUp, pose.eyeUp) : eyeUp;
       // Never quite level, or the map would be seen from the side.
       const level = fromUp - Math.hypot(...offset([...from], [...to])) * 0.1;
-      const toUp = pose ? Math.min(blend(targetUp, pose.targetUp), near > 0 ? level : Infinity) : targetUp;
+      const toUp = Math.min(pose ? blend(targetUp, pose.targetUp) : targetUp, level);
       map.jumpTo({
         ...map.calculateCameraOptionsFromTo(new LngLat(...from), fromUp + lift, new LngLat(...to), toUp + lift),
         padding: { top: 0, right: 0, bottom: 0, left: 0 },

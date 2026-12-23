@@ -33,6 +33,19 @@ const ROAD_IN_THE_WAY_M = 16;
 /** Outside a mouth the ground's own height takes over within this distance. */
 const APRON_M = 45;
 
+/**
+ * Tunnels that start right by a platform, whatever the height data says: Slussen is
+ * roofed over, and the next tunnel comes straight after Gamla stan. Each has the
+ * station, the one across the open stretch, and how far from the first the mouth is:
+ * past the platform, and at Gamla stan past the camera behind a standing train too.
+ */
+const SLUSSEN = [18.0721, 59.3197] as const;
+const GAMLA_STAN = [18.0669, 59.3234] as const;
+const BY_PLATFORM = [
+  { station: SLUSSEN, across: GAMLA_STAN, away: 125, reach: 700, roofed: true },
+  { station: GAMLA_STAN, across: SLUSSEN, away: 140, reach: 900, roofed: false },
+];
+
 /** A path by distance along it. */
 interface Track {
   path: Travel["path"];
@@ -84,6 +97,7 @@ function trackOf({ path, timestamps }: Travel): Track {
   for (let i = 1; i < path.length; i++) {
     if (track.deep[i] !== track.deep[i - 1]) track.mouths.push(track.deep[i] ? { s: at[i]!, from: at[i]!, level: 0, inward: 1 } : { s: at[i - 1]!, from: at[i - 1]!, level: 0, inward: -1 });
   }
+  const placed = mouthsByPlatforms(track);
   for (const mouth of track.mouths) {
     // In the height data a mouth is often still inside the hill: the tunnel goes on to where the ground is clear.
     const { s, inward } = mouth;
@@ -98,20 +112,45 @@ function trackOf({ path, timestamps }: Travel): Track {
           return !(over > 1 && over < ROAD_IN_THE_WAY_M);
         });
     };
-    let d = 0;
-    while (d < LONGEST_CUT_M && !clear(d) && !spotAt(track, outside(d + 45)).deep) d += 3;
-    moved.push({ ...mouth, s: outside(d), from: s, level: levelFrom(d) });
+    const byPlatform = placed.get(mouth);
+    let d = byPlatform === undefined ? 0 : (s - byPlatform) * inward;
+    while (byPlatform === undefined && d < LONGEST_CUT_M && !clear(d) && !spotAt(track, outside(d + 45)).deep) d += 3;
+    moved.push({ ...mouth, s: outside(d), from: s, level: levelFrom(Math.max(0, d)) });
   }
   track.mouths = moved;
-  for (const { from, level, inward } of track.mouths) {
+  for (const { s, from, level, inward } of track.mouths) {
+    const drawnOut = (from - s) * inward;
+    // A long way out, the tunnel gets to the mouth's height there instead.
+    if (drawnOut > MEET_M) continue;
     const step = level - track.up[at.indexOf(from)]!;
+    const start = drawnOut < 0 ? s : from;
     for (let i = 0; i < at.length; i++) {
-      const into = (at[i]! - from) * inward;
-      if (track.deep[i] && into >= 0 && into < MEET_M) track.up[i]! += step * (1 - smooth(into / MEET_M));
+      const into = (at[i]! - start) * inward;
+      if (track.deep[i] && into < MEET_M && (at[i]! - from) * inward >= 0) track.up[i]! += step * (1 - smooth(into / MEET_M));
     }
   }
   known.set(path, track);
   return track;
+}
+
+/** Where the mouths beside a platform go. */
+function mouthsByPlatforms(track: Track): Map<Mouth, number> {
+  const placed = new Map<Mouth, number>();
+  const stopBy = ([lon, lat]: readonly [number, number]) => track.stops.find((s) => {
+    const here = spotAt(track, s);
+    return Math.hypot((here.lon - lon) * metersEast(lat), (here.lat - lat) * M_LAT) < 90;
+  });
+  for (const { station, across, away, reach, roofed } of BY_PLATFORM) {
+    const [stop, other] = [stopBy(station), stopBy(across)];
+    if (stop === undefined || other === undefined) continue;
+    const toOther = Math.sign(other - stop);
+    // The tunnel lies away from the other station.
+    const near = track.mouths
+      .filter((mouth) => mouth.inward === -toOther && Math.abs(mouth.s - stop) < reach)
+      .sort((a, b) => Math.abs(a.s - stop) - Math.abs(b.s - stop))[0];
+    if (near) placed.set(near, stop + toOther * (roofed ? away : -away));
+  }
+  return placed;
 }
 
 interface Spot {
@@ -121,7 +160,6 @@ interface Spot {
   deep: boolean;
 }
 
-/** The point at a distance along the track; past the ends it goes straight on. */
 /** The highest ground beside the track, where the camera and the other track are. */
 function groundBeside(track: Track, s: number): number {
   const { lon, lat } = spotAt(track, s);
@@ -138,6 +176,7 @@ function roadOver(track: Track, s: number): number {
   return onDeck([lon, lat], "bus")[2] ?? NaN;
 }
 
+/** The point at a distance along the track; past the ends it goes straight on. */
 function spotAt({ path, at, up, deep, mouths }: Track, s: number): Spot {
   let [low, high] = [1, at.length - 1];
   while (low < high) {
@@ -153,14 +192,21 @@ function spotAt({ path, at, up, deep, mouths }: Track, s: number): Spot {
   const inside = Math.min(1, Math.max(0, f));
   const [lon, lat] = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
   const cut = mouths.find((mouth) => (mouth.from - s) * mouth.inward > 0 && (s - mouth.s) * mouth.inward > 0);
-  if (cut) return { lon, lat, up: cut.level, deep: true };
+  if (cut) {
+    const length = Math.abs(cut.from - cut.s);
+    const inner = length > MEET_M ? up[at.indexOf(cut.from)]! : cut.level;
+    return { lon, lat, up: mix(cut.level, inner, smooth(Math.abs(s - cut.s) / length)), deep: true };
+  }
+  const opened = mouths.find((mouth) => (s - mouth.from) * mouth.inward > 0 && (mouth.s - s) * mouth.inward > 0);
+  if (opened) return { lon, lat, up: opened.level, deep: false };
   if (deep[i - 1]! && deep[i]!) return { lon, lat, up: mix(up[i - 1]!, up[i]!, inside), deep: true };
   // In the open the track follows the ground between its points too, or a bridge over it.
   const deck = a[2] === undefined || b[2] === undefined || deep[i - 1] || deep[i] ? -Infinity : mix(a[2], b[2], inside);
   let height = Math.max(trueHeight(...mercator(lon, lat)), deck);
   // It comes to a mouth at the mouth's height.
   for (const mouth of mouths) {
-    const out = (mouth.s - s) * mouth.inward;
+    const outer = mouth.inward > 0 ? Math.min(mouth.s, mouth.from) : Math.max(mouth.s, mouth.from);
+    const out = (outer - s) * mouth.inward;
     if (out >= 0 && out < APRON_M) height = mix(mouth.level, height, smooth(out / APRON_M));
   }
   return { lon, lat, up: height, deep: false };
@@ -443,6 +489,13 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
       const s = progress(travel, track, t);
       if (s === null) return [];
       return track.mouths.filter((mouth) => Math.abs(mouth.s - s) < PORTALS_WITHIN_M).map((mouth) => (mouth.portal ??= buildPortal(track, mouth)));
+    },
+    /** Whether a car on a track beside the ridden train's is in the tunnel with it, out of sight from the open. */
+    hides(car: PlacedCar, travel: Travel, t: number): boolean {
+      const track = trackOf(travel);
+      const s = progress(travel, track, t);
+      const along = s === null ? null : nearestOn(track, car.position, s - 1200, s + 1200);
+      return along !== null && isDeepAt(track, along);
     },
     /**
      * In the open, brings the line's trains over to the portal's two tracks as they

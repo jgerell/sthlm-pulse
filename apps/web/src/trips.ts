@@ -16,6 +16,9 @@ const EASE_STEP_M = 20;
 /** Gaps between tunnels shorter than this are part of them, and tunnels shorter than this are left out. */
 const TUNNEL_GAP_M = 60;
 const TUNNEL_MIN_M = 120;
+/** Meters without distance that are noticed, and the way they're spread over. */
+const STALL_M = 5;
+const STALL_OVER_M = 300;
 /** A detour at a station up to this long isn't one the train makes. */
 const SPIKE_M = 150;
 /** Corners are rounded over this distance on each side, with points this close. */
@@ -54,7 +57,10 @@ const decks = new WeakMap<Shape, Map<number, number>>();
  */
 export function layShape(shape: Shape, mode: Mode): void {
   const onRails = mode !== "bus" && mode !== "ferry";
-  if (onRails) dropSpikes(shape);
+  if (onRails) {
+    spreadStalls(shape);
+    dropSpikes(shape);
+  }
   const { coords, dist } = shape;
   const out: Pick<Shape, "coords" | "dist"> = { coords: coords.slice(0, 2), dist: dist.slice(0, 1) };
   const heights = new Map<number, number>();
@@ -123,6 +129,32 @@ const metersBetween = (a: readonly number[], b: readonly number[]): [number, num
 /** How much a line turns from one direction to the next, in degrees. */
 function turnBetween([ax, ay]: [number, number], [bx, by]: [number, number]): number {
   return (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) * 180) / Math.PI;
+}
+
+/**
+ * Where a line goes on for some meters without SL's distance growing, at a few stations,
+ * a train would leap ahead: the way there takes up those meters instead.
+ */
+function spreadStalls(shape: Shape): void {
+  const { coords, dist } = shape;
+  const along = [0];
+  for (let i = 1; i < dist.length; i++) {
+    const [a, b] = [coords.slice(i * 2 - 2, i * 2), coords.slice(i * 2, i * 2 + 2)];
+    along.push(along[i - 1]! + Math.hypot(...metersBetween(a, b)));
+  }
+  const spread = [...dist];
+  for (let first = 0; first < dist.length; first++) {
+    let last = first;
+    while (last + 1 < dist.length && dist[last + 1]! - dist[first]! < 0.5) last++;
+    if (along[last]! - along[first]! > STALL_M) {
+      let start = first;
+      while (start > 0 && along[last]! - along[start]! < STALL_OVER_M) start--;
+      const [from, to] = [spread[start]!, dist[last]!];
+      for (let k = start; k < last; k++) spread[k] = from + ((to - from) * (along[k]! - along[start]!)) / (along[last]! - along[start]!);
+    }
+    first = last;
+  }
+  shape.dist = spread;
 }
 
 /** SL's lines sometimes run past a station, back and on again: the detour goes, a train that really turns around stays. */
