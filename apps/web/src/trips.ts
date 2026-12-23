@@ -1,9 +1,11 @@
 import type { Mode, Network, Trip } from "./api";
+import type { Boarding } from "./boarding";
 import { colorKey, type ColorKey } from "./palette";
 
 export interface AnimatedTrip {
   id: number;
   route: number;
+  shape: number;
   mode: Mode;
   colorKey: ColorKey;
   start: number;
@@ -11,6 +13,10 @@ export interface AnimatedTrip {
   path: [number, number][];
   /** Times along the path, including the delay. */
   timestamps: number[];
+  /** Meters along the route's shape at each point of the timetable's path. */
+  dist: number[];
+  /** Set on buses that cross on a road ferry (see boarding.ts). */
+  boarding?: Boarding;
   /** Seconds late according to realtime data; 0 when there is none. */
   delay: number;
 }
@@ -29,6 +35,7 @@ export function buildAnimatedTrip(trip: Trip, network: Network): AnimatedTrip | 
   const stops = withDwell(trip.stops, DWELL_S[route.mode]);
   const path: [number, number][] = [];
   const timestamps: number[] = [];
+  const along: number[] = [];
 
   let v = 0; // next shape point to consider
   for (let k = 0; k < stops.length; k += 2) {
@@ -43,6 +50,7 @@ export function buildAnimatedTrip(trip: Trip, network: Network): AnimatedTrip | 
           const f = (dist[v]! - prevD) / (d - prevD);
           path.push([coords[v * 2]!, coords[v * 2 + 1]!]);
           timestamps.push(prevT + f * (t - prevT));
+          along.push(dist[v]!);
         }
         v++;
       }
@@ -52,17 +60,20 @@ export function buildAnimatedTrip(trip: Trip, network: Network): AnimatedTrip | 
 
     path.push(pointAtDistance(coords, dist, d));
     timestamps.push(t);
+    along.push(d);
   }
 
   return {
     id: trip.id,
     route: trip.route,
+    shape: trip.shape,
     mode: route.mode,
     colorKey: colorKey(route),
     start: trip.start,
     end: trip.end,
     path,
     timestamps,
+    dist: along,
     delay: 0,
   };
 }
@@ -177,8 +188,8 @@ export function walk(
     here = next;
   }
   if (!heading) {
-    // Standing at the very end: go by the last stretch behind it.
-    for (let i = from.index; i > 0 && i < path.length && !heading; i--) {
+    // Standing at either end: go by the nearest stretch the other way.
+    for (let i = from.index; i > 0 && i < path.length && !heading; i -= step) {
       const [a, b] = [path[i - 1]!, path[i]!];
       const [dx, dy] = [(b[0] - a[0]) * kx, (b[1] - a[1]) * ky];
       const length = Math.hypot(dx, dy);

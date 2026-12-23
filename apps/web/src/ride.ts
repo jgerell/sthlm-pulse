@@ -50,6 +50,7 @@ export const BUILDS = {
   commuterBoat: build(cars(25, "commuterBoat"), 41, 20, 1.3),
   djurgardenFerry: build(cars(32, "djurgardenFerry"), 44, 22, 1.3),
   roadFerry: build(cars(60, "roadFerry"), 68, 34, 1.2),
+  roadFerryWithBus: build(cars(60, "roadFerryWithBus"), 68, 34, 1.2),
 } satisfies Record<string, Build>;
 
 /** What runs on a line of SL's, by its description in the timetable and its number. */
@@ -110,10 +111,15 @@ export interface PlacedCar {
   /** Degrees counterclockwise from east. */
   yaw: number;
   scale: number;
+  /** Meters above the ground, on a ferry's deck. */
+  height: number;
 }
 
+/** How high a road ferry's deck is as drawn, in meters. */
+export const DECK_M = 2.9;
+
 /** The vehicle's cars, each laid along its own stretch of the path. Empty when it isn't running. */
-export function placeCars(travel: Travel, t: number, { cars: train, scale }: Build): PlacedCar[] {
+export function placeCars(travel: Travel, t: number, { cars: train, scale }: Build, height = 0): PlacedCar[] {
   const at = locate(travel, t);
   if (!at) return [];
   let ahead = (train.reduce((sum, car) => sum + car.length, 0) * scale) / 2;
@@ -127,6 +133,7 @@ export function placeCars(travel: Travel, t: number, { cars: train, scale }: Bui
       position: [(front[0] + rear[0]) / 2, (front[1] + rear[1]) / 2],
       yaw: (Math.atan2(north, east) * 180) / Math.PI,
       scale,
+      height,
     };
   });
 }
@@ -139,6 +146,8 @@ export function speedAt(travel: Travel, t: number): number {
 
 // Aims this far ahead, as a share of the camera's distance: bends come into view in time.
 const LOOK_AHEAD = 0.6;
+/** Where the camera rides while a bus is on a ferry, in meters. */
+const ON_FERRY = { back: 62, up: 44 };
 
 /** The camera's own state, eased so bends and stops don't jerk it. */
 export function createRideCamera(map: MapLibreMap, build: Build) {
@@ -147,6 +156,8 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
   let look = 0;
   let distance = 1;
   let dragging = false;
+  /** From 0 on the road to 1 on a ferry, where the camera sits further out to clear its ramps. */
+  let afloat = 0;
 
   return {
     turn(radians: number): void {
@@ -159,9 +170,10 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
       distance = Math.min(3, Math.max(0.4, distance * factor));
     },
     /** Places the camera for time t; false once the vehicle has arrived. */
-    frame(travel: Travel, t: number, dt: number): boolean {
+    frame(travel: Travel, t: number, dt: number, onFerry = false): boolean {
       const at = locate(travel, t);
       if (!at) return false;
+      afloat += ((onFerry ? 1 : 0) - afloat) * Math.min(1, dt * 0.9);
       const ahead = build.back * LOOK_AHEAD;
       const [east, north] = offset(walk(travel.path, at, -ahead / 3), walk(travel.path, at, ahead));
       if (Math.hypot(east, north) > 5) {
@@ -173,9 +185,9 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
       if (!dragging) look -= Math.atan2(Math.sin(look), Math.cos(look)) * Math.min(1, dt * 0.9);
       const heading = (direction ?? 0) + look;
       const [sin, cos] = [Math.sin(heading), Math.cos(heading)];
-      const back = build.back * distance;
+      const back = (build.back + (ON_FERRY.back - build.back) * afloat) * distance;
       // Swinging round takes the camera over the houses beside the street, so it rises.
-      const height = build.up * distance * (1 + 0.6 * Math.sin(look / 2) ** 2);
+      const height = (build.up + (ON_FERRY.up - build.up) * afloat) * distance * (1 + 0.6 * Math.sin(look / 2) ** 2);
       const eye = move(at.point, -sin * back, -cos * back);
       const target = move(at.point, sin * ahead, cos * ahead);
       map.jumpTo({

@@ -973,7 +973,8 @@ function parkedCar({ body, glass }: Parts, x: number, y: number, z: number, pain
 }
 
 /** Trafikverket's road ferries: yellow, a gantry over the ramp at each end, the wheelhouse on a tower at one side. */
-const roadFerry = () => model((p) => {
+/** With a bus aboard, the middle lane is kept free for it. */
+const roadFerry = (withBus = false) => model((p) => {
   const { body } = p;
   boatHull(p, {
     length: 60, width: 13, deck: 2.4, bow: 0.2, rake: 2.4, blunt: 0.62, doubleEnded: true,
@@ -1004,7 +1005,7 @@ const roadFerry = () => model((p) => {
   for (const y of [-2.6, 0, 2.6]) {
     for (let x = -19; x <= 19; x += 5.6) {
       // Not every place is taken.
-      if (++n % 5 === 0) continue;
+      if (++n % 5 === 0 || (withBus && y === 0)) continue;
       parkedCar(p, x, y, 2.44, CAR_PAINTS[(n * 5) % CAR_PAINTS.length]!);
     }
   }
@@ -1149,7 +1150,9 @@ const MODELS = {
   x2000Power, x2000Mid: mid(X2000), x2000Rear: rear(X2000, [10.2]),
   rc6, coachMid: mid(COACH), coachRear: rear(COACH),
   redBus, blueBusFront, blueBusRear,
-  archipelagoBoat, commuterBoat, djurgardenFerry, roadFerry, coaster, containerShip, tanker,
+  archipelagoBoat, commuterBoat, djurgardenFerry, coaster, containerShip, tanker,
+  roadFerry: () => roadFerry(),
+  roadFerryWithBus: () => roadFerry(true),
   vikingShip: cruiseFerry({ hull: WHITE, line: RED, stripes: null, funnel: RED, funnelTop: WHITE }),
   siljaShip: cruiseFerry({ hull: WHITE, line: NAVY, stripes: [0.16, 0.3, 0.6], funnel: WHITE, funnelTop: NAVY }),
   cruiseShip: cruiseFerry({ hull: WHITE, line: NAVY, stripes: null, funnel: WHITE, funnelTop: [0.16, 0.3, 0.6] }),

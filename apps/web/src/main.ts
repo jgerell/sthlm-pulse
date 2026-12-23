@@ -41,10 +41,11 @@ import { cardAlertsHtml, statsHtml, warningTooltipHtml, type StatTarget } from "
 import { morph } from "./morph";
 import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from "./replay";
 import { getModel, type ModelKey } from "./models";
-import { buildFor, BUILDS, createRideCamera, placeCars, shipBuild, speedAt, trainBuild, type Build, type PlacedCar } from "./ride";
+import { buildFor, BUILDS, createRideCamera, DECK_M, placeCars, shipBuild, speedAt, trainBuild, type Build, type PlacedCar } from "./ride";
 import { buildIndex, setupSearch, type SearchHit } from "./search";
 import { createFilm, type Subject } from "./film";
-import { buildFerryTrips, ferryCardHtml, type FerryTrip } from "./ferries";
+import { ferryAt, actualTime, createBoarding, timetableTime } from "./boarding";
+import { ferryCardHtml, type FerryTrip } from "./ferries";
 import { advanceTracks, liveCardHtml, liveTime, tracks, updateTracks, type LiveTrack } from "./live";
 import { PICTOGRAMS, REGIONAL_PICTOGRAM, ROAD_FERRY_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
 import { STATION_ICON as STATION_BADGE, stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
@@ -200,13 +201,15 @@ const state = {
   liveSelected: null as string | null,
   /** Trafikverket's road ferries for the day, and their routes. */
   ferries: [] as FerryTrip[],
+  /** Pairs buses with the ferries they cross on; null until the ferries have loaded. */
+  board: null as ReturnType<typeof createBoarding> | null,
   ferryRoutes: [] as [number, number][][],
   showFerries: true,
   /** Route lines under "Övrig trafik": the railways regional trains use, and the ferry routes. */
   otherLines: loadOtherLines(),
   /** Main railway lines in the region, loaded the first time they're shown. */
   railLines: [] as [number, number][][],
-  /** Clicked ferry crossing, by its index in `ferries`. */
+  /** Clicked ferry crossing, by its id. */
   ferrySelected: null as number | null,
   /** The day replay's coming captions while it plays. */
   replay: null as Moment[] | null,
@@ -568,6 +571,7 @@ async function switchNetwork(): Promise<void> {
   state.delays.clear();
   state.canceled.clear();
   state.realtime = null;
+  state.board = null;
   void refreshDelays();
   void refreshAlerts();
   void refreshFerries();
@@ -607,6 +611,7 @@ async function ensureTrips(): Promise<void> {
       state.trips.set(trip.id, animated);
     }
     state.loadedUntil = to;
+    boardFerries();
     refreshVisibleTrips();
     hideLoading();
   } catch (err) {
@@ -627,11 +632,13 @@ function lookahead(): number {
 /** Drops trips that have ended, or that start far ahead after a jump back in time. */
 function evictFinishedTrips(): void {
   const cutoff = state.simTime - trailLength();
+  // The ferry a bus came on may have been held for it, and so may its way back.
+  const afterFerry = 900;
   // Keep everything that was loaded ahead; at high speeds that is more than an hour.
   const horizon = state.simTime + lookahead() + 2 * CHUNK_S;
   let removed = false;
   for (const [id, trip] of state.trips) {
-    if (trip.end < cutoff || trip.start > horizon) {
+    if (trip.end < cutoff - (trip.boarding ? afterFerry : 0) || trip.start > horizon) {
       state.trips.delete(id);
       removed = true;
     }
@@ -651,6 +658,7 @@ async function refreshDelays(): Promise<void> {
     state.realtime = rt;
     renderStats();
     for (const trip of state.trips.values()) applyDelay(trip, state.delays.get(trip.id) ?? 0);
+    boardFerries();
     state.delayVersion++;
     refreshVisibleTrips();
   } catch (err) {
@@ -673,18 +681,30 @@ async function refreshAlerts(): Promise<void> {
 async function refreshFerries(): Promise<void> {
   try {
     const ferries = await fetchFerries();
-    if (ferries.serviceDate !== state.network?.serviceDate) return;
-    state.ferries = buildFerryTrips(ferries);
+    if (!state.network || ferries.serviceDate !== state.network.serviceDate) return;
+    state.board = createBoarding(ferries, state.network.shapes);
+    boardFerries();
+    refreshVisibleTrips();
     state.ferryRoutes = ferries.routes.map((r) => r.path);
-    state.ferrySelected = null;
   } catch (err) {
     console.error(err);
   }
 }
 
-/** Ferries on the water at the current time. */
+/** Puts the loaded buses on their ferries; again whenever trips or delays change. */
+function boardFerries(): void {
+  if (state.board) state.ferries = state.board(state.trips.values(), state.canceled);
+}
+
+function selectedFerry(): FerryTrip | undefined {
+  return state.ferrySelected === null ? undefined : state.ferries.find((f) => f.id === state.ferrySelected);
+}
+
+/** Ferries on the water or at the quay at the current time. */
 function ferryDots(): FerryTrip[] {
-  if (!state.showFerries) return [];
+  // Someone riding a bus sees what it's standing on, even with ferries switched off.
+  const riding = ride && state.selected && state.trips.get(state.selected.id)?.boarding;
+  if (!state.showFerries && !riding) return [];
   return state.ferries.filter((f) => f.start <= state.simTime && state.simTime <= f.end);
 }
 
@@ -871,7 +891,7 @@ function selectedPosition(): [number, number] | null {
     return trip ? positionAt(trip, state.simTime) : null;
   }
   if (state.liveSelected) return tracks.get(state.liveSelected)?.position ?? null;
-  const ferry = state.ferrySelected !== null ? state.ferries[state.ferrySelected] : undefined;
+  const ferry = selectedFerry();
   return ferry ? positionAt(ferry, state.simTime) : null;
 }
 
@@ -1016,37 +1036,6 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       parameters: NO_DEPTH,
       updateTriggers: { getColor: theme, getPixelOffset: scale.dot },
     }),
-    new ScatterplotLayer<Dot>({
-      id: "halos",
-      ...under,
-      visible: settings.glow,
-      data: dots,
-      getPosition: (d) => d.position,
-      getFillColor: (d) => [...color(theme, d.colorKey), 40],
-      getRadius: (d) => MODES[d.mode].dotRadius * 2,
-      radiusUnits: "pixels",
-      radiusScale: scale.dot,
-      parameters: GLOW,
-    }),
-    new ScatterplotLayer<Dot>({
-      id: "dots",
-      ...under,
-      data: dots,
-      getPosition: (d) => d.position,
-      getFillColor: (d) => color(theme, d.colorKey),
-      getRadius: (d) => MODES[d.mode].dotRadius,
-      radiusUnits: "pixels",
-      radiusScale: scale.dot,
-      // A light ring lifts rail vehicles off their own line; buses stay plain.
-      // Neon uses halos instead.
-      stroked: settings.dotRing !== null,
-      getLineColor: settings.dotRing ?? [0, 0, 0, 0],
-      getLineWidth: (d) => (MODES[d.mode].dotRing ? 1.5 : 0),
-      lineWidthUnits: "pixels",
-      lineWidthScale: Math.min(1, scale.dot),
-      pickable: true,
-      parameters: NO_DEPTH,
-    }),
     new PathLayer<[number, number][]>({
       id: "ferry-routes",
       ...ground,
@@ -1111,6 +1100,37 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       pickable: true,
       parameters: NO_DEPTH,
       updateTriggers: { getPosition: state.simTime, getFillColor: theme },
+    }),
+    new ScatterplotLayer<Dot>({
+      id: "halos",
+      ...under,
+      visible: settings.glow,
+      data: dots,
+      getPosition: (d) => d.position,
+      getFillColor: (d) => [...color(theme, d.colorKey), 40],
+      getRadius: (d) => MODES[d.mode].dotRadius * 2,
+      radiusUnits: "pixels",
+      radiusScale: scale.dot,
+      parameters: GLOW,
+    }),
+    new ScatterplotLayer<Dot>({
+      id: "dots",
+      ...under,
+      data: dots,
+      getPosition: (d) => d.position,
+      getFillColor: (d) => color(theme, d.colorKey),
+      getRadius: (d) => MODES[d.mode].dotRadius,
+      radiusUnits: "pixels",
+      radiusScale: scale.dot,
+      // A light ring lifts rail vehicles off their own line; buses stay plain.
+      // Neon uses halos instead.
+      stroked: settings.dotRing !== null,
+      getLineColor: settings.dotRing ?? [0, 0, 0, 0],
+      getLineWidth: (d) => (MODES[d.mode].dotRing ? 1.5 : 0),
+      lineWidthUnits: "pixels",
+      lineWidthScale: Math.min(1, scale.dot),
+      pickable: true,
+      parameters: NO_DEPTH,
     }),
     new TripsLayer<LiveTrack>({
       id: "live-trails",
@@ -2046,14 +2066,14 @@ function isNearRide(position: [number, number] | null): boolean {
 
 function nearbyCars(): PlacedCar[] {
   const cars: PlacedCar[] = [];
-  const add = (travel: Travel, t: number, build: Build) => {
-    for (const car of placeCars(travel, t, build)) cars.push(car);
+  const add = (travel: Travel, t: number, build: Build, height = 0) => {
+    for (const car of placeCars(travel, t, build, height)) cars.push(car);
   };
   for (const trip of state.visibleTrips) {
-    if (isNearRide(positionAt(trip, state.simTime))) add(trip, state.simTime, tripBuild(trip));
+    if (isNearRide(positionAt(trip, state.simTime))) add(trip, state.simTime, tripBuild(trip), DECK_M * (ferryAt(trip, state.simTime)?.up ?? 0));
   }
   for (const ferry of ferryDots()) {
-    if (isNearRide(positionAt(ferry, state.simTime))) add(ferry, state.simTime, BUILDS.roadFerry);
+    if (isNearRide(positionAt(ferry, state.simTime))) add(ferry, state.simTime, ferry.bus ? BUILDS.roadFerryWithBus : BUILDS.roadFerry);
   }
   for (const track of liveShown()) {
     if (!isNearRide(track.position)) continue;
@@ -2086,7 +2106,7 @@ function carLayers(cars: PlacedCar[], ground: { beforeId?: string }) {
         ...ground,
         data,
         mesh,
-        getPosition: (car) => car.position,
+        getPosition: (car) => [...car.position, car.height],
         getOrientation: (car) => [0, car.yaw, 0],
         getScale: (car) => [car.scale, car.scale, car.scale],
         getColor,
@@ -2103,10 +2123,10 @@ function carLayers(cars: PlacedCar[], ground: { beforeId?: string }) {
 
 function startRide(): void {
   if (!map || ride || !selectedPosition()) return;
-  const { selected, liveSelected, ferrySelected } = state;
+  const { selected, liveSelected } = state;
   const trip = selected && state.trips.get(selected.id);
   const track = liveSelected ? tracks.get(liveSelected) : undefined;
-  const ferry = ferrySelected !== null ? state.ferries[ferrySelected] : undefined;
+  const ferry = selectedFerry();
   const build = trip ? tripBuild(trip) : track ? trackBuild(track) : BUILDS.roadFerry;
   const { lng, lat } = map.getCenter();
   stopFollowing();
@@ -2118,7 +2138,7 @@ function startRide(): void {
   ride = {
     camera: createRideCamera(map, build),
     // Undefined once a GPS vehicle has left the feed.
-    travel: () => trip ?? ferry ?? (track && tracks.get(track.vehicle.id) === track ? trackTravel(track) : undefined),
+    travel: () => trip ?? (ferry && selectedFerry()) ?? (track && tracks.get(track.vehicle.id) === track ? trackTravel(track) : undefined),
     time: () => (track ? trackTime(track) : state.simTime),
     colorKey: trip?.colorKey ?? (track ? LIVE_STYLE[track.vehicle.kind].colorKey : "roadFerry"),
     viewBefore: { center: [lng, lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() },
@@ -2136,6 +2156,12 @@ function startRide(): void {
   showFilmControls();
 }
 
+/** Whether the ridden vehicle is a bus on a ferry. */
+function ridesFerry(): boolean {
+  const trip = ride && state.selected ? state.trips.get(state.selected.id) : undefined;
+  return trip !== undefined && ferryAt(trip, state.simTime)?.waiting === false;
+}
+
 function rideFrame(dt: number): void {
   if (!ride || !map) return;
   // The camera moves once the picture has faded, and shows when the map has loaded.
@@ -2149,7 +2175,7 @@ function rideFrame(dt: number): void {
   if (travel && travel.path.length >= 2) ride.aimedAt ||= performance.now();
   // A GPS vehicle new to the map has one fix, and no direction until the next.
   if (travel && travel.path.length < 2 && since < RIDE_WAIT_MS) return;
-  if (!travel || !ride.camera.frame(travel, ride.time(), dt)) {
+  if (!travel || !ride.camera.frame(travel, ride.time(), dt, ridesFerry())) {
     const live = state.liveSelected !== null;
     stopRide();
     setNote(live ? "Ingen ny position har kommit in." : "Turen är slut.", { ms: 5000 });
@@ -2187,18 +2213,19 @@ function rideCaption(): string {
   let sub = "";
   const details = state.selected?.details;
   const trip = state.selected ? state.trips.get(state.selected.id) : undefined;
-  const ferry = state.ferrySelected !== null ? state.ferries[state.ferrySelected] : undefined;
+  const ferry = selectedFerry();
   const vehicle = state.liveSelected ? tracks.get(state.liveSelected)?.vehicle : undefined;
   // GPS vehicles report their own speed.
   const speed = `${Math.round(vehicle?.speed ?? speedAt(travel, ride.time()) * 3.6)} km/h`;
   if (trip) {
     badge = state.network?.routes[trip.route]?.name ?? "";
     title = details ? `mot ${details.headsign}` : MODES[trip.mode].label;
-    const t = state.simTime - trip.delay;
+    const t = timetableTime(trip, state.simTime) - trip.delay;
     const next = details?.calls.find((c) => c.departure >= t);
     if (next) {
-      const minutes = Math.round((next.arrival - t) / 60);
-      sub = next.arrival <= t ? `Vid ${next.name}` : `${next.name} ${minutes < 1 ? "strax" : `om ${minutes} min`}`;
+      const minutes = Math.round((actualTime(trip, next.arrival + trip.delay) - state.simTime) / 60);
+      const ferry = ferryAt(trip, state.simTime);
+      sub = ferry ? `${ferry.waiting ? "Väntar på" : "Ombord på"} ${ferry.ferry}` : next.arrival <= t ? `Vid ${next.name}` : `${next.name} ${minutes < 1 ? "strax" : `om ${minutes} min`}`;
     }
   } else if (ferry) {
     title = ferry.route;
@@ -2484,9 +2511,9 @@ function updateVehicleCard(): void {
     stopFollowing();
   }
   if (state.ferrySelected !== null) {
-    const trip = state.ferries[state.ferrySelected];
+    const trip = selectedFerry();
     if (trip && state.showFerries && trip.start <= state.simTime && state.simTime <= trip.end + 60) {
-      showCard(ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), state.following));
+      showCard(ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), state.following, state.simTime));
       return;
     }
     // The crossing is over.
@@ -2521,18 +2548,21 @@ function updateVehicleCard(): void {
     const modeLabel = desc || MODES[route.mode].label;
     const hasRealtime = state.delays.has(trip.id);
     // Calls are timetable times; compare them with the time the vehicle is "at".
-    const t = state.simTime - trip.delay;
+    const t = timetableTime(trip, state.simTime) - trip.delay;
     const nextIndex = Math.max(0, calls.findIndex((c) => c.departure >= t));
     const next = calls[nextIndex]!;
     const atStop = next.arrival <= t;
-    const minutes = Math.max(0, Math.round((next.arrival - t) / 60));
-    const status = atStop
+    const minutes = Math.max(0, Math.round((actualTime(trip, next.arrival + trip.delay) - state.simTime) / 60));
+    const ferry = ferryAt(trip, state.simTime);
+    const status = ferry
+      ? `${ferry.waiting ? "Väntar på" : "Ombord på"} <strong>${escapeHtml(ferry.ferry)}</strong>`
+      : atStop
       ? `Vid <strong>${escapeHtml(next.name)}</strong>`
       : `Nästa <strong>${escapeHtml(next.name)}</strong>
          <span class="vehicle__eta">${minutes === 0 ? "Nu" : `om ${minutes} min`}</span>`;
     const upcoming = calls
       .slice(nextIndex, nextIndex + 6)
-      .map((c) => `<li><time>${formatHm(c.arrival + trip.delay)}</time><span>${escapeHtml(c.name)}</span></li>`)
+      .map((c) => `<li><time>${formatHm(actualTime(trip, c.arrival + trip.delay))}</time><span>${escapeHtml(c.name)}</span></li>`)
       .join("");
     const remaining = calls.length - nextIndex - 6;
     const first = calls[0]!;
@@ -2611,7 +2641,7 @@ function filmSubjects(): Subject[] {
         const name = state.network?.routes[trip.route]?.name ?? "";
         const { headsign, calls } = await fetchTripDetails(trip.id);
         return () => {
-          const next = calls.find((c) => c.departure >= state.simTime - trip.delay);
+          const next = calls.find((c) => c.departure >= timetableTime(trip, state.simTime) - trip.delay);
           const { label } = MODES[trip.mode];
           return { badge: name, title: `mot ${headsign}`, sub: next ? `${label}, nästa ${next.name}` : label };
         };
