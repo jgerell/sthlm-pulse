@@ -1,6 +1,7 @@
 // Film mode: the interface steps aside and the camera cuts between shots on its
 // own, riding behind a train, circling a boat or gliding over the city.
 import type { Map as MapLibreMap } from "maplibre-gl";
+import type { PathPoint } from "./bridges";
 import type { ColorKey } from "./palette";
 
 type Point = [number, number];
@@ -11,7 +12,7 @@ export interface Subject {
   group: string;
   colorKey: ColorKey;
   /** Where it is, or will be `ahead` seconds from now; null when it's gone. */
-  position(ahead?: number): Point | null;
+  position(ahead?: number): PathPoint | null;
   /** Fetches what the caption needs, giving a function for its text at any moment. */
   caption(): Promise<() => Caption>;
 }
@@ -66,11 +67,11 @@ const GLIDES: [Point, Point][] = [
 ];
 
 const M_PER_DEG_LAT = 111_320;
-const metersBetween = (a: Point, b: Point) =>
+const metersBetween = (a: PathPoint, b: PathPoint) =>
   Math.hypot((b[0] - a[0]) * M_PER_DEG_LAT * Math.cos((a[1] * Math.PI) / 180), (b[1] - a[1]) * M_PER_DEG_LAT);
 
 /** Compass direction from a to b, in degrees. */
-function heading(a: Point, b: Point): number {
+function heading(a: PathPoint, b: PathPoint): number {
   const x = (b[0] - a[0]) * Math.cos((a[1] * Math.PI) / 180);
   return (Math.atan2(x, b[1] - a[1]) * 180) / Math.PI;
 }
@@ -127,7 +128,7 @@ export function createFilm({ map, subjects, onShot, setDark, still }: Host) {
       s.bearing += s.turn * dt;
     }
     const along = smooth(Math.min(1, progress));
-    const center: Point = here ?? [
+    const center: Point = here ? [here[0], here[1]] : [
       s.path![0][0] + (s.path![1][0] - s.path![0][0]) * along,
       s.path![0][1] + (s.path![1][1] - s.path![0][1]) * along,
     ];

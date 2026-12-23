@@ -3,8 +3,11 @@
 // whose cars follow the track, since a dot says little from there.
 import { LngLat, type Map as MapLibreMap } from "maplibre-gl";
 import type { Mode } from "./api";
+import { surfaceAt, type PathPoint, type Traffic } from "./bridges";
+import { heightAt } from "./ground";
 import { SHIP_MODEL_LENGTH, type ModelKey } from "./models";
 import { locate, walk, type Travel } from "./trips";
+import type { ClosePose } from "./underground";
 
 type Point = [number, number];
 
@@ -20,6 +23,9 @@ export interface Build {
 }
 
 const cars = (length: number, ...models: ModelKey[]) => models.map((model) => ({ model, length }));
+
+/** The whole train as drawn, in meters. */
+export const trainLength = ({ cars: train, scale }: Build): number => train.reduce((sum, car) => sum + car.length, 0) * scale;
 
 /** The camera keeps a distance behind the last car, whatever the length. */
 function build(train: Build["cars"], clearance: number, up: number, scale = 1.4): Build {
@@ -96,12 +102,31 @@ const M_PER_DEG_LAT = 111_320;
 const metersEast = (lat: number) => M_PER_DEG_LAT * Math.cos((lat * Math.PI) / 180);
 
 /** Meters east and north from a to b. */
-function offset(a: Point, b: Point): Point {
+function offset(a: PathPoint, b: PathPoint): Point {
   return [(b[0] - a[0]) * metersEast(a[1]), (b[1] - a[1]) * M_PER_DEG_LAT];
 }
 
-function move(p: Point, east: number, north: number): Point {
+function move(p: PathPoint, east: number, north: number): Point {
   return [p[0] + east / metersEast(p[1]), p[1] + north / M_PER_DEG_LAT];
+}
+
+/** The stretch a car is on, from behind it to where it's about to be. */
+export function stretchOf({ position, yaw }: PlacedCar): [Point, Point] {
+  const [east, north] = [Math.cos((yaw * Math.PI) / 180), Math.sin((yaw * Math.PI) / 180)];
+  return [move(position, -east * 15, -north * 15), move(position, east * 50, north * 50)];
+}
+
+/** Whether a point is within some meters of a path. */
+export function isAlong(path: PathPoint[], point: Point, meters: number): boolean {
+  return path.some((b, i) => {
+    if (i === 0) return false;
+    const a = path[i - 1]!;
+    const [ax, ay] = offset(point, [a[0], a[1]]);
+    const [bx, by] = offset(point, [b[0], b[1]]);
+    const [dx, dy] = [bx - ax, by - ay];
+    const share = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(ax + dx * share, ay + dy * share) < meters;
+  });
 }
 
 /** One car standing on the map. */
@@ -110,30 +135,47 @@ export interface PlacedCar {
   position: Point;
   /** Degrees counterclockwise from east. */
   yaw: number;
+  /** Degrees nose down, on a slope. */
+  pitch: number;
   scale: number;
-  /** Meters above the ground, on a ferry's deck. */
+  /** Meters above the sea: the ground's height, and a ferry's deck. */
   height: number;
 }
 
 /** How high a road ferry's deck is as drawn, in meters. */
 export const DECK_M = 2.9;
 
+/** Rails are laid evenly over uneven ground: the height at a point is an average along the track. */
+function railHeight(path: PathPoint[], at: { index: number; point: PathPoint }, meters: number, kind?: Traffic): number {
+  const samples = [-70, -35, 0, 35, 70].map((d) => surfaceAt(walk(path, at, meters + d), kind));
+  return Math.max(samples[2]!, samples.reduce((sum, h) => sum + h, 0) / samples.length);
+}
+
 /** The vehicle's cars, each laid along its own stretch of the path. Empty when it isn't running. */
-export function placeCars(travel: Travel, t: number, { cars: train, scale }: Build, height = 0): PlacedCar[] {
+export function placeCars(travel: Travel, t: number, { cars: train, scale }: Build, height = 0, kind?: Traffic): PlacedCar[] {
   const at = locate(travel, t);
   if (!at) return [];
   let ahead = (train.reduce((sum, car) => sum + car.length, 0) * scale) / 2;
+  const onRails = train.length > 2;
+  const groundAt = (point: PathPoint, meters: number) => (onRails ? railHeight(travel.path, at, meters, kind) : surfaceAt(point, kind));
   return train.map(({ model, length }) => {
     const front = walk(travel.path, at, ahead);
+    const frontUp = groundAt(front, ahead);
     ahead -= length * scale;
     const rear = walk(travel.path, at, ahead);
+    const rearUp = groundAt(rear, ahead);
     const [east, north] = offset(rear, front);
+    const position: Point = [(front[0] + rear[0]) / 2, (front[1] + rear[1]) / 2];
+    // On a street that slopes sideways, clear of the higher side.
+    const [sideEast, sideNorth] = [(north / (length * scale)) * 1.8, (-east / (length * scale)) * 1.8];
+    const sides = [position, move(position, sideEast, sideNorth), move(position, -sideEast, -sideNorth)].map(heightAt);
     return {
       model,
-      position: [(front[0] + rear[0]) / 2, (front[1] + rear[1]) / 2],
+      position,
       yaw: (Math.atan2(north, east) * 180) / Math.PI,
+      pitch: (-Math.atan2(frontUp - rearUp, length * scale) * 180) / Math.PI,
       scale,
-      height,
+      height: height + Math.max((frontUp + rearUp) / 2, ...sides),
     };
   });
 }
@@ -150,7 +192,7 @@ const LOOK_AHEAD = 0.6;
 const ON_FERRY = { back: 62, up: 44 };
 
 /** The camera's own state, eased so bends and stops don't jerk it. */
-export function createRideCamera(map: MapLibreMap, build: Build) {
+export function createRideCamera(map: MapLibreMap, build: Build, kind?: Traffic) {
   let direction: number | null = null;
   /** Looking around, in radians from straight ahead, and how far back to sit. */
   let look = 0;
@@ -158,6 +200,8 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
   let dragging = false;
   /** From 0 on the road to 1 on a ferry, where the camera sits further out to clear its ramps. */
   let afloat = 0;
+  /** The ground's height at the vehicle, ahead of it and under the camera, eased so bumps don't shake the picture. */
+  let grounds: [here: number, ahead: number, behind: number] | null = null;
 
   return {
     turn(radians: number): void {
@@ -170,7 +214,7 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
       distance = Math.min(3, Math.max(0.4, distance * factor));
     },
     /** Places the camera for time t; false once the vehicle has arrived. */
-    frame(travel: Travel, t: number, dt: number, onFerry = false): boolean {
+    frame(travel: Travel, t: number, dt: number, onFerry: boolean, close: (look: number, distance: number) => ClosePose | null, lift: number): boolean {
       const at = locate(travel, t);
       if (!at) return false;
       afloat += ((onFerry ? 1 : 0) - afloat) * Math.min(1, dt * 0.9);
@@ -190,8 +234,25 @@ export function createRideCamera(map: MapLibreMap, build: Build) {
       const height = (build.up + (ON_FERRY.up - build.up) * afloat) * distance * (1 + 0.6 * Math.sin(look / 2) ** 2);
       const eye = move(at.point, -sin * back, -cos * back);
       const target = move(at.point, sin * ahead, cos * ahead);
+      const wanted = [surfaceAt(at.point, kind), surfaceAt(walk(travel.path, at, ahead), kind), surfaceAt(walk(travel.path, at, -back), kind)] as const;
+      const ease = Math.min(1, dt * 1.6);
+      const eased = (i: 0 | 1 | 2) => (grounds ? grounds[i] + (wanted[i] - grounds[i]) * ease : wanted[i]);
+      grounds = [eased(0), eased(1), eased(2)];
+      // Clear of a hill behind the vehicle, and never looking up at one ahead.
+      const eyeUp = Math.max(grounds[0] + height, grounds[2] + height * 0.5);
+      const targetUp = Math.min(grounds[1], eyeUp - height * 0.5);
+      // Near a tunnel the camera comes down behind the train, to go in after it.
+      const pose = close(look, distance);
+      const near = pose?.weight ?? 0;
+      const blend = (a: number, b: number) => a + (b - a) * near;
+      const from = pose ? ([blend(eye[0], pose.eye[0]), blend(eye[1], pose.eye[1])] as const) : eye;
+      const to = pose ? ([blend(target[0], pose.target[0]), blend(target[1], pose.target[1])] as const) : target;
+      const fromUp = pose ? blend(eyeUp, pose.eyeUp) : eyeUp;
+      // Never quite level, or the map would be seen from the side.
+      const level = fromUp - Math.hypot(...offset([...from], [...to])) * 0.1;
+      const toUp = pose ? Math.min(blend(targetUp, pose.targetUp), near > 0 ? level : Infinity) : targetUp;
       map.jumpTo({
-        ...map.calculateCameraOptionsFromTo(new LngLat(...eye), height, new LngLat(...target)),
+        ...map.calculateCameraOptionsFromTo(new LngLat(...from), fromUp + lift, new LngLat(...to), toUp + lift),
         padding: { top: 0, right: 0, bottom: 0, left: 0 },
       });
       return true;

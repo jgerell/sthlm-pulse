@@ -18,6 +18,9 @@
     "@deck.gl/layers": "^9.4.0",
     "@deck.gl/mapbox": "^9.4.0",
     "@deck.gl/mesh-layers": "^9.4.3",
-    "maplibre-gl": "^5.24.0"
+    "@mapbox/vector-tile": "^2.0.5",
+    "earcut": "^3.3.0",
+    "maplibre-gl": "^5.24.0",
+    "pbf": "^4.0.2"
   }
 }

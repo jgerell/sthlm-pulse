@@ -1,5 +1,6 @@
 // Trafikverket's road ferries (Vaxholmsleden, Ljusteröleden...). They run to a
 // timetable, so like SL's vehicles they follow the clock when scrubbing.
+import type { PathPoint } from "./bridges";
 import { cardHeader, followButton } from "./card";
 import { escapeHtml, formatHm } from "./format";
 import { ROAD_FERRY_PICTOGRAM } from "./pictograms";
@@ -16,7 +17,7 @@ export interface FerryTrip {
   end: number;
   /** Whether one of SL's buses is aboard. */
   bus: boolean;
-  path: [number, number][];
+  path: PathPoint[];
   timestamps: number[];
 }
 

@@ -48,21 +48,11 @@
   color-scheme: light;
 }
 
-:root[data-theme="neon"] {
-  --bg: #0a0716;
-  --panel: rgba(16, 11, 34, 0.76);
-  --panel-solid: #140e29;
-  --border: rgba(190, 170, 255, 0.14);
-  --text: #f1eeff;
-  --muted: #a9a2c8;
-  --faint: #766f98;
-  --accent: #3ddc84;
-  --accent-rgb: 61, 220, 132;
-  --warn: #ffb454;
-  --warn-rgb: 255, 180, 84;
-  --tint-rgb: 205, 190, 255;
-  --ring: rgba(16, 11, 34, 0.9);
-  --attrib-bg: rgba(16, 11, 34, 0.7);
+/* The dark colors, on denser panels: photos are busier than a drawn map. */
+:root[data-theme="aerial"] {
+  --panel: rgba(14, 17, 24, 0.86);
+  --muted: #a7adbb;
+  --attrib-bg: rgba(14, 17, 24, 0.8);
 }
 
 * {
@@ -476,6 +466,17 @@ input {
   border-radius: 0;
   background: var(--warn);
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+/* Two hills. */
+.mode__icon.mode__icon--ground {
+  width: 14px;
+  height: 10px;
+  margin-left: 7px;
+  border: 0;
+  border-radius: 0;
+  background: var(--muted);
+  clip-path: polygon(0 100%, 36% 0, 60% 55%, 74% 30%, 100% 100%);
 }
 
 /* Toggles take their mode's color (--c, set per row) when on. */
@@ -1717,6 +1718,21 @@ button.departure:hover {
   opacity: 1;
 }
 
+/* The last picture before a tunnel's mouth, fading over to the next. */
+.film__last {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.45s ease-out;
+}
+
+.film__last[data-on] {
+  opacity: 1;
+  transition: none;
+}
+
 .film__caption {
   position: absolute;
   bottom: 40px;
@@ -2126,6 +2142,11 @@ button.departure:hover {
 
   :root[data-player="hidden"] .vehicle {
     max-height: calc(100dvh - 74px - 110px);
+  }
+
+  /* The photos' credits take two lines here, until they fold away. */
+  :root[data-theme="aerial"]:has(.maplibregl-compact-show) :is(.player, .player-show, .note) {
+    translate: 0 -15px;
   }
 }
 

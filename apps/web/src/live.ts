@@ -5,6 +5,7 @@
 // two fixes the path curves along the bearings measured at each end, so
 // a train follows a bend instead of cutting a straight chord across it.
 import type { LiveVehicle } from "./api";
+import { onDeck, type PathPoint } from "./bridges";
 import { cardHeader, followButton } from "./card";
 import { escapeHtml } from "./format";
 import { REGIONAL_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
@@ -35,7 +36,7 @@ export interface LiveTrack {
   /** GPS fixes so far, oldest first. */
   fixes: Fix[];
   /** The curve through the fixes, sampled, with times; drawn as the trail. */
-  path: [number, number][];
+  path: PathPoint[];
   timestamps: number[];
   /** Where the vehicle is drawn now. */
   position: [number, number];
@@ -66,7 +67,8 @@ export function updateTracks(vehicles: LiveVehicle[]): void {
     track.fixes.push(fix);
     for (let k = 1; k <= SEGMENT_STEPS; k++) {
       const f = k / SEGMENT_STEPS;
-      track.path.push(curve(last, fix, f));
+      const point = curve(last, fix, f);
+      track.path.push(vehicle.kind === "train" ? onDeck(point, "regional") : point);
       track.timestamps.push(last.time + f * (fix.time - last.time));
     }
     while (track.fixes.length > 2 && track.fixes[0]!.time < fix.time - HISTORY_S) {

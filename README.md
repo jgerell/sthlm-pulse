@@ -34,6 +34,7 @@ shows the day in figures, and each figure takes you to its place on the map.
 Pick a vehicle and travel just behind it, over the rooftops, among 3D models
 of the real fleet: metro trains, trams, red and blue buses, archipelago boats,
 even the Finland ferries. The models are built in code from reference photos.
+Houses in the way sink into the ground as you come and rise again behind you.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ride-dark.webp">
@@ -56,7 +57,11 @@ departures, disruptions and traffic hour by hour.
   and views of the city by itself.
 - **Search** finds any station or line. The view, time and station are kept in
   the address, so any moment can be shared as a link.
-- **Themes:** dark, light and neon, or follow the system.
+- **Terrain:** the ground rises in 3D as you zoom in, with the city's hills and
+  cliffs, the traffic and houses follow it, and bridges stand over the water.
+- **Tunnels:** ride a metro or commuter train and you follow it underground, at
+  the depth its tracks really have, through rock tunnels and stations.
+- **Themes:** dark, light and aerial photos draped over a 3D city, or follow the system.
 - **Accessibility:** everything but picking a single dot works from the
   keyboard, and the interface respects reduced motion.
 
@@ -154,5 +159,8 @@ Timetable and realtime data from SL via [Trafiklab](https://www.trafiklab.se).
 Train positions and ferry departures from [Trafikverket](https://data.trafikverket.se);
 ferry routes and railway lines from OpenStreetMap; ship positions from
 [AISStream](https://aisstream.io).
-Map tiles © [CARTO](https://carto.com/attributions), map data ©
+Elevation: Lantmäteriet (CC0) by way of [Mapterhorn](https://mapterhorn.com).
+Depths of the metro stations: [Swedish Wikipedia](https://sv.wikipedia.org) (CC BY-SA).
+Aerial photos © [Esri](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9), Vantor, Earthstar Geographics and the GIS User
+Community. Map tiles © [CARTO](https://carto.com/attributions), map data ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.

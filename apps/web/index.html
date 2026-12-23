@@ -12,7 +12,7 @@
         if (theme === "system") {
           theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         }
-        if (theme === "light" || theme === "neon") {
+        if (theme === "light" || theme === "aerial") {
           document.documentElement.dataset.theme = theme;
         }
       } catch {}
@@ -241,6 +241,7 @@
 
     <!-- Film mode: the fade between shots, what's in the picture, and the way out. -->
     <div class="film" id="film" hidden>
+      <canvas class="film__last" id="film-last" aria-hidden="true"></canvas>
       <div class="film__dark" id="film-dark"></div>
       <div class="film__caption" id="film-caption"></div>
       <div class="film__controls">

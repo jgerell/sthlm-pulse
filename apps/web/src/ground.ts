@@ -1,0 +1,231 @@
+// The height of the ground, from Lantmäteriet's elevation model by way of
+// Mapterhorn's tiles. MapLibre raises the map itself from the same tiles; this
+// keeps a copy for everything standing on it: vehicles and houses ask heightAt,
+// and deck.gl's layers are lifted in their shaders by groundLift.
+import { LayerExtension, project, type Layer } from "@deck.gl/core";
+import { addProtocol, MercatorCoordinate, type Map as MapLibreMap } from "maplibre-gl";
+import type { GroundReply, GroundRequest } from "./ground.worker";
+import { sample } from "./leveling";
+
+type Point = [number, number];
+type Device = Layer["context"]["device"];
+type Texture = ReturnType<Device["createTexture"]>;
+
+/** The elevation tiles, leveled by ground.worker.ts. */
+export const GROUND_TILES = "ground://{z}/{x}/{y}";
+export const GROUND_TILE_SIZE = 512;
+/** The closest tiles used, with a height every 10 m. */
+export const GROUND_ZOOM = 12;
+
+/** From flat to full height between these zoom levels: further out it can't be seen. */
+const FLAT_BELOW = 11;
+const FULL_FROM = 12.8;
+
+const TILES = 2 ** GROUND_ZOOM;
+/** Tiles kept around the middle of the map, on each side of a square. */
+const SIDE = 6;
+const SIZE = SIDE * GROUND_TILE_SIZE;
+const RETRY_MS = 15_000;
+/** How long the ground takes to rise once its heights are in. */
+const RISE_MS = 900;
+
+/** The square of heights around the view, in meters, row by row from its northwest corner. */
+let heights = new Float32Array(1);
+let west = 0;
+let north = 0;
+let loaded = false;
+let raised = 0;
+let version = 0;
+let risen = 0;
+let lastFrame = 0;
+
+const tiles = new Map<string, Float32Array | Promise<void>>();
+let retryAt = 0;
+
+const worker = new Worker(new URL("./ground.worker.ts", import.meta.url), { type: "module" });
+const waiting = new Map<number, { resolve: (tile: never) => void; reject: (error: Error) => void }>();
+let requests = 0;
+worker.onmessage = ({ data: { id, tile, error } }: MessageEvent<GroundReply>) => {
+  const request = waiting.get(id)!;
+  waiting.delete(id);
+  if (tile) request.resolve(tile as never);
+  else request.reject(new Error(error));
+};
+
+function askFor<T extends Float32Array | ImageBitmap>(z: number, x: number, y: number, as: "heights" | "image"): Promise<T> {
+  const id = requests++;
+  const tile = new Promise<T>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  worker.postMessage({ id, z, x, y, as } satisfies GroundRequest);
+  return tile;
+}
+
+let streetsGiven = false;
+/** Tells which streets to lay level; until then there is no ground. The first day's will do. */
+export function layStreets(streets: Float32Array[]): void {
+  if (streetsGiven) return;
+  streetsGiven = true;
+  worker.postMessage({ streets, zoom: GROUND_ZOOM } satisfies GroundRequest, streets.map((street) => street.buffer));
+}
+
+// MapLibre raises the map from the very same heights.
+addProtocol("ground", async ({ url }) => {
+  const [z, x, y] = url.replace("ground://", "").split("/").map(Number) as [number, number, number];
+  return { data: await askFor<ImageBitmap>(z, x, y, "image") };
+});
+
+async function loadTile(key: string, x: number, y: number): Promise<void> {
+  tiles.set(key, await askFor<Float32Array>(GROUND_ZOOM, x, y, "heights"));
+}
+
+/** Moves the square along with the view, once its tiles have loaded. Called every frame. */
+export function updateGround(map: MapLibreMap, on: boolean): void {
+  const zoom = map.getZoom();
+  const share = Math.min(1, Math.max(0, (zoom - FLAT_BELOW) / (FULL_FROM - FLAT_BELOW)));
+  // The heights arrive a while after the map: the ground rises then, not in a jump.
+  const now = performance.now();
+  if (on && loaded) risen = Math.min(1, risen + Math.min(100, now - lastFrame) / RISE_MS);
+  lastFrame = now;
+  raised = on ? share * risen * risen * (3 - 2 * risen) : 0;
+  if (!on || share === 0) return;
+
+  const { x, y } = MercatorCoordinate.fromLngLat(map.getCenter());
+  const [cx, cy] = [x * TILES, y * TILES];
+  // Stays put until the view nears an edge.
+  if (loaded && Math.min(cx - west, cy - north, west + SIDE - cx, north + SIDE - cy) > SIDE / 2 - 1) return;
+  const [left, top] = [Math.round(cx) - SIDE / 2, Math.round(cy) - SIDE / 2];
+  const wanted = Array.from({ length: SIDE * SIDE }, (_, i) => {
+    const [tileX, tileY] = [left + (i % SIDE), top + Math.floor(i / SIDE)];
+    return { key: `${tileX}/${tileY}`, tileX, tileY };
+  });
+  if (performance.now() > retryAt) {
+    for (const { key, tileX, tileY } of wanted) {
+      if (tiles.has(key)) continue;
+      tiles.set(key, loadTile(key, tileX, tileY).catch(() => {
+        tiles.delete(key);
+        retryAt = performance.now() + RETRY_MS;
+      }));
+    }
+  }
+  if (!wanted.every(({ key }) => tiles.get(key) instanceof Float32Array)) return;
+
+  const next = new Float32Array(SIZE * SIZE);
+  wanted.forEach(({ key }, i) => {
+    const tile = tiles.get(key) as Float32Array;
+    const [column, row] = [(i % SIDE) * GROUND_TILE_SIZE, Math.floor(i / SIDE) * GROUND_TILE_SIZE];
+    for (let r = 0; r < GROUND_TILE_SIZE; r++) {
+      next.set(tile.subarray(r * GROUND_TILE_SIZE, (r + 1) * GROUND_TILE_SIZE), (row + r) * SIZE + column);
+    }
+  });
+  // The worker remembers them, should the square move.
+  tiles.clear();
+  [heights, west, north, loaded] = [next, left, top, true];
+  version++;
+}
+
+/** Goes up when the heights change, for what's built on them. */
+export const groundVersion = (): number => version;
+
+/** How many times its real height the ground has right now; 0 when flat. */
+export const groundScale = (): number => raised;
+
+/** Height above the sea in meters as drawn; 0 outside the loaded square. */
+export function heightAt([lon, lat]: Point): number {
+  if (!loaded || raised === 0) return 0;
+  const { x, y } = MercatorCoordinate.fromLngLat([lon, lat]);
+  return trueHeight(x, y) * raised;
+}
+
+/** Real height at a point in mercator units (0–1). */
+export function trueHeight(x: number, y: number): number {
+  const [u, v] = [(x * TILES - west) * GROUND_TILE_SIZE, (y * TILES - north) * GROUND_TILE_SIZE];
+  return loaded ? sample(heights, SIZE, u, v) : 0;
+}
+
+/** Puts in points where a line runs straight for long, so it can follow the ground. */
+export function densify(path: Point[], meters = 90): Point[] {
+  const out: Point[] = [];
+  path.forEach((b, i) => {
+    const a = path[i - 1];
+    if (a) {
+      const length = Math.hypot((b[0] - a[0]) * 56_800, (b[1] - a[1]) * 111_320);
+      const pieces = Math.ceil(length / meters);
+      for (let n = 1; n < pieces; n++) out.push([a[0] + ((b[0] - a[0]) * n) / pieces, a[1] + ((b[1] - a[1]) * n) / pieces]);
+    }
+    out.push(b);
+  });
+  return out;
+}
+
+// --- deck.gl ---------------------------------------------------------------
+
+interface LiftProps {
+  heights?: Texture;
+  corner?: [number, number];
+  raised?: number;
+}
+
+const liftModule = {
+  name: "ground",
+  dependencies: [project],
+  vs: `\
+layout(std140) uniform groundUniforms {
+  vec2 corner;
+  float raised;
+} ground;
+uniform highp sampler2D ground_heights;
+
+float ground_heightAt(vec2 lonLat) {
+  vec2 mercator = vec2(lonLat.x / 360.0 + 0.5, 0.5 - log(tan(radians(45.0 + lonLat.y / 2.0))) / (2.0 * 3.14159265));
+  vec2 at = (mercator * ${TILES}.0 - ground.corner) * ${GROUND_TILE_SIZE}.0;
+  ivec2 cell = ivec2(floor(at));
+  if (cell.x < 0 || cell.y < 0 || cell.x >= ${SIZE - 1} || cell.y >= ${SIZE - 1}) return 0.0;
+  vec2 share = at - floor(at);
+  vec2 upper = vec2(texelFetch(ground_heights, cell, 0).r, texelFetch(ground_heights, cell + ivec2(1, 0), 0).r);
+  vec2 lower = vec2(texelFetch(ground_heights, cell + ivec2(0, 1), 0).r, texelFetch(ground_heights, cell + ivec2(1, 1), 0).r);
+  vec2 rows = mix(vec2(upper.x, lower.x), vec2(upper.y, lower.y), share.x);
+  return mix(rows.x, rows.y, share.y);
+}
+`,
+  inject: {
+    // A point's own height is a bridge's, above the sea, and counts where it's above the ground.
+    "vs:DECKGL_FILTER_GL_POSITION": `
+  float up = max(ground_heightAt(geometry.worldPosition.xy), geometry.worldPosition.z) * ground.raised - geometry.worldPosition.z;
+  position += project.viewProjectionMatrix * vec4(0.0, 0.0, project_size(up), 0.0);
+`,
+  },
+  getUniforms: ({ heights, corner = [0, 0], raised = 0 }: LiftProps = {}) =>
+    (heights ? { ground_heights: heights, corner, raised } : {}),
+  uniformTypes: { corner: "vec2<f32>", raised: "f32" },
+} as const;
+
+let texture: { device: Device; version: number; heights: Texture } | null = null;
+
+/** The heights on the graphics card, uploaded when they've changed. */
+function heightTexture(device: Device): Texture {
+  if (texture?.device === device && texture.version === version) return texture.heights;
+  texture?.heights.destroy();
+  const size = loaded ? SIZE : 1;
+  const uploaded = device.createTexture({
+    format: "r32float", width: size, height: size, data: heights,
+    sampler: { minFilter: "nearest", magFilter: "nearest" },
+  });
+  texture = { device, version, heights: uploaded };
+  return uploaded;
+}
+
+/** Lifts a deck.gl layer's points to the ground. */
+class GroundLift extends LayerExtension {
+  static override extensionName = "GroundLift";
+
+  override getShaders() {
+    return { modules: [liftModule] };
+  }
+
+  override draw(this: Layer) {
+    this.setShaderModuleProps({
+      ground: { heights: heightTexture(this.context.device), corner: [west, north], raised: loaded ? raised : 0 },
+    });
+  }
+}
+
+export const groundLift = [new GroundLift()];

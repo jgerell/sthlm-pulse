@@ -2,11 +2,12 @@
 // the water and Trafikverket's has the ferry leave at its own time, so each
 // crossing is paired with a departure: the bus waits on the shore, drives aboard,
 // stands on the deck, and makes up for lost time on the other side.
+import type { PathPoint } from "./bridges";
 import type { Ferries, Shape } from "./api";
 import type { FerryTrip } from "./ferries";
 import type { AnimatedTrip } from "./trips";
 
-type Point = [number, number];
+type Point = PathPoint;
 
 /** Half a drawn ferry: it stops with its ramp at the shore. */
 const DOCK_M = 36;
