@@ -1,83 +1,101 @@
 # sthlm pulse
 
 An animated map of Stockholm's public transport. Every metro, commuter train,
-tram, bus and ferry in SL's network is a moving dot, from the first departure
-of the day to the last, together with the regional trains, ships and road
-ferries around them.
+tram, bus and ferry is a moving dot, from the first departure of the day to the
+last, together with the regional trains, ships and road ferries around them.
 
-**Live:** [http://9.205.248.168](http://9.205.248.168)
+**[Open the live map → http://9.205.248.168](http://9.205.248.168)**
+(the interface is in Swedish)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.webp">
+  <img src="docs/hero-light.webp" alt="Metro trains, trams, buses and boats moving through central Stockholm in the morning rush, played at 90 times real speed" width="100%">
+</picture>
 
 Built with TypeScript, Node, MapLibre GL and deck.gl, on open data from
-Trafiklab, Trafikverket and AISStream. Deployed with Docker and Caddy.
+Trafiklab, Trafikverket and AISStream. Runs in Docker behind Caddy.
 
-![Morning rush hour in central Stockholm, played at 90 times real speed](docs/demo.gif)
+## What you can do
 
-## Features
+### Watch the whole city move
 
-- **The whole network, live.** Roughly 35 000 trips a day, drawn along their
-  real routes with fading trails. Vehicles stop at every station for a dwell
-  time based on SL's GPS data.
-- **Regional and long-distance trains.** SJ, Mälartåg, Arlanda Express and
-  other trains outside SL, placed by GPS from Trafikverket. They have no
-  timetable here, so they appear in live mode only.
-- **Ships.** Finland ferries, cruise ships and cargo ships from AIS, in live
-  mode only. Smaller boats are left out, so SL's own boats aren't shown twice.
-- **Road ferries.** Trafikverket's yellow ferries in the archipelago and on
-  Mälaren (Vaxholmsleden, Ljusteröleden, Ekeröleden and more), from their
-  timetable.
-- **The day in 80 seconds.** Play the whole day from four in the morning, with
-  captions from today's timetable: the first metro, the first boat, the peak.
-- **Ride along.** Travel just behind any vehicle, over the rooftops, among
-  3D models of the real fleet, from the C20 metro trains to the yellow road
-  ferries. Drag to look around.
-- **Film mode.** The interface steps aside and the camera cuts between vehicles
-  and views of the city by itself. Made for a screen in the background.
-- **Realtime delays.** Each trip is shifted by how late it is running, and
-  canceled trips disappear.
-- **Time travel.** Scrub to any time of day, pause, or play at 10×, 60× or
-  300× speed. The activity curve behind the slider shows the rush hours.
-- **Vehicles and stations.** Click a vehicle to see its line, next stops and
-  delay, and follow it across the map. Click a station to see its next
-  departures and how many vehicles pass it today, hour by hour.
-- **Search and sharing.** Find a station or line by name. The view, time and
-  station are kept in the address, so any moment can be shared as a link.
-- **Disruptions.** Stations with active disruptions get a warning icon.
-- **Today in figures.** Trips, distance driven, peak time, the busiest
-  station and line, and how much of the traffic is on time right now. Click a
-  figure to go to it on the map.
-- **Keyboard and screen readers.** Everything but picking a single dot works
-  without a mouse, and the interface respects reduced motion.
-- **Themes.** Dark, light and neon, or follow the system setting.
+About 35 000 trips on a normal weekday, drawn along their real routes and
+shifted by how late each one is running. Watch it live, scrub to any time of
+day, or play the whole day from four in the morning in 80 seconds. The menu
+shows the day in figures, and each figure takes you to its place on the map.
 
-![The map in the morning rush, with the day's figures and the time controls](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/map-dark.webp">
+  <img src="docs/map-light.webp" alt="The live map with the day in figures, switches for each kind of traffic, and the time controls" width="100%">
+</picture>
+
+### Ride along
+
+Pick a vehicle and travel just behind it, over the rooftops, among 3D models
+of the real fleet: metro trains, trams, red and blue buses, archipelago boats,
+even the Finland ferries. The models are built in code from reference photos.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ride-dark.webp">
+  <img src="docs/ride-light.webp" alt="Riding behind a green line metro train on the bridge towards Slussen" width="100%">
+</picture>
+
+### Look closer
+
+Click a vehicle for its next stops and delay. Click a station for its next
+departures, disruptions and traffic hour by hour.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/station-dark.webp">
+  <img src="docs/station-light.webp" alt="The station card for Slussen, with disruptions, next departures and vehicles per hour" width="100%">
+</picture>
+
+### And more
+
+- **Film mode** hides the interface and lets the camera cut between vehicles
+  and views of the city by itself.
+- **Search** finds any station or line. The view, time and station are kept in
+  the address, so any moment can be shared as a link.
+- **Themes:** dark, light and neon, or follow the system.
+- **Accessibility:** everything but picking a single dot works from the
+  keyboard, and the interface respects reduced motion.
 
 ## How it works
 
-Positions come from the **static timetable**, not from GPS. A trip's stop
-times are spread along its route shape, so vehicles glide smoothly between
-stops instead of jumping between GPS fixes. Realtime data then only adds a
-delay per trip. This also covers the metro and trams, which have no GPS feed.
+```mermaid
+flowchart LR
+  T["Trafiklab<br>timetable, delays, disruptions"] --> S
+  V["Trafikverket<br>train positions, road ferries"] --> S
+  A["AISStream<br>ship positions"] --> S
+  S["Node server<br>builds the day's network, caches the feeds"] -->|HTTP API| W["Browser<br>MapLibre + deck.gl"]
+```
 
-The server downloads SL's GTFS data once a day, builds the day's network and
-serves it to the browser in compact form. The browser loads trips an hour at a
-time and animates them with deck.gl on a MapLibre map.
+**SL's vehicles follow the timetable, not GPS.** A trip's stop times are spread
+along its route, so vehicles glide between stops instead of jumping between GPS
+fixes, and wait at each station for a typical dwell time. Realtime data then
+adds a delay per trip. This also covers the metro and trams, which have no GPS
+feed.
 
-Traffic outside SL comes from other sources:
+**Regional trains and ships are placed by GPS.** Their positions arrive every
+few seconds to minutes, so the map draws them 30 seconds behind real time and
+moves them between real fixes on curves that follow each fix's bearing. They
+have no timetable here, so they only show in live mode.
 
-- **Regional trains and ships** are placed by GPS (Trafikverket's train
-  positions and AIS). Positions arrive every few seconds to minutes, so the map
-  draws them 30 seconds behind real time and moves them between real fixes on
-  curves that follow each fix's bearing. They have no timetable here, so they
-  only show in live mode.
-- **Road ferries** run to Trafikverket's timetable. Trafikverket publishes the
-  departures but not where the routes go, so the routes come from
-  OpenStreetMap.
+**Road ferries run to Trafikverket's timetable.** Trafikverket publishes the
+departures but not where the routes go, so the routes come from OpenStreetMap.
+Buses that cross by ferry are paired with a departure: they wait at the quay,
+drive aboard and ride along on the deck.
+
+**The server does the heavy lifting.** It downloads SL's timetable once a day,
+builds the day's network and serves it in compact form. The browser loads trips
+an hour at a time and animates them. Only the server talks to the data sources,
+so API keys never reach the browser.
 
 ```
 apps/
-  server/   Node + TypeScript: GTFS download, network builder, realtime feeds,
-            train and ship positions, road ferries, HTTP API
-  web/      Vite + TypeScript: the map, MapLibre + deck.gl
+  server/   Node + TypeScript: timetable download, network builder, realtime
+            feeds, train and ship positions, road ferries, HTTP API
+  web/      Vite + TypeScript: the map, the 3D models and the interface
 ```
 
 ## Running locally
