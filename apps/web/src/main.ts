@@ -48,6 +48,7 @@ import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from 
 import { getModel, type ModelKey } from "./models";
 import { buildFor, BUILDS, createRideCamera, DECK_M, isAlong, placeCars, shipBuild, speedAt, stretchOf, trainBuild, trainLength, type Build, type PlacedCar } from "./ride";
 import { buildIndex, setupSearch, type SearchHit } from "./search";
+import { drawGround, removeDrawnGround } from "./drawnGround";
 import { createFilm, type Subject } from "./film";
 import { ferryAt, actualTime, createBoarding, timetableTime } from "./boarding";
 import { ferryCardHtml, type FerryTrip } from "./ferries";
@@ -394,6 +395,18 @@ const PHOTO_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_
 // Toned down a little, so the traffic stays the brightest thing on the map.
 const PHOTO_LOOK: PhotoLook = { tiles: PHOTO_TILES, brightnessMin: 0.03, brightnessMax: 0.94, saturation: -0.08 };
 
+/** How long the photos take to come back after a ride. */
+const PHOTOS_BACK_MS = 1200;
+
+/** On a ride the photos make way for a drawn ground, which is clean up close too. */
+function clearPhotos(map: MapLibreMap, away: boolean): void {
+  if (!map.getLayer(PHOTOS_LAYER)) return;
+  if (away) drawGround(map, PHOTOS_LAYER);
+  map.setPaintProperty(PHOTOS_LAYER, "raster-opacity-transition", { duration: away ? 0 : PHOTOS_BACK_MS, delay: 0 });
+  map.setPaintProperty(PHOTOS_LAYER, "raster-opacity", away ? 0 : 1);
+  if (!away) setTimeout(() => { if (!ride) removeDrawnGround(map); }, PHOTOS_BACK_MS + 300);
+}
+
 /** Covers the base map with aerial photos, below the buildings, traffic and names. */
 function showPhotos(map: MapLibreMap, theme: Theme): void {
   const { photos } = THEMES[theme];
@@ -426,6 +439,7 @@ function showPhotos(map: MapLibreMap, theme: Theme): void {
     // Below all names, so the raised ground is drawn in one go.
     map.getStyle().layers.find((l) => l.type === "symbol")?.id,
   );
+  if (ride) clearPhotos(map, true);
 }
 
 /** The base map's own text colors, by layer, to go back to from the photos. */
@@ -2116,7 +2130,7 @@ const RIDE_MAX_PITCH = 85;
 const OUTSIDE: Record<Theme, Outside> = {
   light: { sky: [206, 224, 238], ground: [246, 246, 243] },
   dark: { sky: [27, 31, 46], ground: [14, 14, 15] },
-  aerial: { sky: [170, 196, 222], ground: [98, 100, 92] },
+  aerial: { sky: [170, 196, 222], ground: [184, 179, 167] },
 };
 /** Longest wait behind the dark for a GPS vehicle's direction. */
 const RIDE_WAIT_MS = 25_000;
@@ -2175,6 +2189,7 @@ function nearbyCars(): PlacedCar[] {
     for (const car of placed) {
       const settled = ridden && sameLine ? ride!.tunnel.settle(car, ridden, ride!.time()) : null;
       if (settled === "gone") continue;
+      if (!settled && ridden && kind === "metro" && riddenKind === "metro" && ride!.tunnel.hides(car, ridden, ride!.time())) continue;
       if (settled) cars.push(settled);
       else if (shown || !isUnderground(kind, car.position)) cars.push(car);
     }
@@ -2189,7 +2204,6 @@ function nearbyCars(): PlacedCar[] {
   const onRails = state.selected !== null && riddenKind !== "bus" && riddenKind !== "ferry";
   for (const trip of state.visibleTrips) {
     if (isNearRide(positionAt(trip, state.simTime))) add(trip, state.simTime, tripBuild(trip), DECK_M * (ferryAt(trip, state.simTime)?.up ?? 0), trip.mode, onRails && trip.colorKey === ride?.colorKey);
-      if (!settled && ridden && kind === "metro" && riddenKind === "metro" && ride!.tunnel.hides(car, ridden, ride!.time())) continue;
   }
   for (const ferry of ferryDots()) {
     if (isNearRide(positionAt(ferry, state.simTime))) add(ferry, state.simTime, ferry.bus ? BUILDS.roadFerryWithBus : BUILDS.roadFerry);
@@ -2301,6 +2315,7 @@ function startRide(): void {
     below: null,
     throughAt: 0,
   };
+  clearPhotos(map, true);
   els.film.hidden = false;
   els.film.dataset.mode = "ride";
   els.filmDark.dataset.on = "";
@@ -2403,6 +2418,7 @@ function stopRide(): void {
   const { viewBefore } = ride;
   ride = null;
   darkness.on = false;
+  clearPhotos(map, false);
   map.setCenterClampedToGround(true);
   hideFilmCaption();
   delete els.film.dataset.mode;
