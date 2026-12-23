@@ -131,18 +131,61 @@ function pointAtDistance(coords: number[], dist: number[], d: number): [number, 
   ];
 }
 
-/** Current position of a trip at time t, or null if it isn't running. */
-export function positionAt(
-  trip: Pick<AnimatedTrip, "start" | "end" | "path" | "timestamps">,
-  t: number,
-): [number, number] | null {
-  if (t < trip.start || t > trip.end) return null;
+/** Anything that moves along a path with a time at every point. */
+export type Travel = Pick<AnimatedTrip, "start" | "end" | "path" | "timestamps">;
+
+/** Where on its path a trip is at time t (between points index - 1 and index), or null if it isn't running. */
+export function locate(trip: Travel, t: number): { index: number; point: [number, number] } | null {
+  if (t < trip.start || t > trip.end || trip.path.length < 2) return null;
   const ts = trip.timestamps;
   const i = Math.max(1, Math.min(ts.length - 1, upperBound(ts, t)));
   const a = trip.path[i - 1]!;
   const b = trip.path[i]!;
   const f = (t - ts[i - 1]!) / (ts[i]! - ts[i - 1]! || 1);
-  return [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])];
+  return { index: i, point: [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])] };
+}
+
+/** Current position of a trip at time t, or null if it isn't running. */
+export function positionAt(trip: Travel, t: number): [number, number] | null {
+  return locate(trip, t)?.point ?? null;
+}
+
+/**
+ * The point some meters further along a path (or back, if negative). Past
+ * either end it goes on in the direction the path had there.
+ */
+export function walk(
+  path: [number, number][],
+  from: { index: number; point: [number, number] },
+  meters: number,
+): [number, number] {
+  const step = meters < 0 ? -1 : 1;
+  const kx = 111_320 * Math.cos((from.point[1] * Math.PI) / 180);
+  const ky = 111_320;
+  let left = Math.abs(meters);
+  let here = from.point;
+  let heading: [number, number] | null = null;
+  for (let i = step > 0 ? from.index : from.index - 1; i >= 0 && i < path.length; i += step) {
+    const next = path[i]!;
+    const [dx, dy] = [(next[0] - here[0]) * kx, (next[1] - here[1]) * ky];
+    const length = Math.hypot(dx, dy);
+    // Stops repeat a point (arrival and departure).
+    if (length < 0.01) continue;
+    heading = [dx / length, dy / length];
+    if (length >= left) return [here[0] + (heading[0] * left) / kx, here[1] + (heading[1] * left) / ky];
+    left -= length;
+    here = next;
+  }
+  if (!heading) {
+    // Standing at the very end: go by the last stretch behind it.
+    for (let i = from.index; i > 0 && i < path.length && !heading; i--) {
+      const [a, b] = [path[i - 1]!, path[i]!];
+      const [dx, dy] = [(b[0] - a[0]) * kx, (b[1] - a[1]) * ky];
+      const length = Math.hypot(dx, dy);
+      if (length > 0.01) heading = [(step * dx) / length, (step * dy) / length];
+    }
+  }
+  return heading ? [here[0] + (heading[0] * left) / kx, here[1] + (heading[1] * left) / ky] : here;
 }
 
 /** First index whose value is greater than x. */

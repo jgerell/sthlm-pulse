@@ -187,7 +187,7 @@
             <i></i><span>Live</span>
           </button>
           <div class="clock" id="clock">--:--:--</div>
-          <div class="total"><strong id="total">0</strong> fordon på kartan</div>
+          <div class="total"><strong id="total">–</strong> fordon på kartan</div>
         </div>
       </div>
 
@@ -213,6 +213,11 @@
         <span>Spela upp dygnet</span>
       </button>
 
+      <button class="film-open" id="film-open" type="button" title="Låt kameran åka runt själv (F)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="12" height="10.5" rx="2" /><path d="m15 11 5.5-3v8.5L15 13.5" /></svg>
+        <span>Film</span>
+      </button>
+
       <div class="speed" role="group" aria-label="Uppspelningshastighet">
         <button type="button" data-speed="1" class="is-active" aria-pressed="true">1×</button>
         <button type="button" data-speed="10" aria-pressed="false">10×</button>
@@ -233,6 +238,17 @@
       <span id="player-show-clock">--:--</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14.5 6-6 6 6" /></svg>
     </button>
+
+    <!-- Film mode: the fade between shots, what's in the picture, and the way out. -->
+    <div class="film" id="film" hidden>
+      <div class="film__dark" id="film-dark"></div>
+      <div class="film__caption" id="film-caption"></div>
+      <div class="film__controls">
+        <p class="film__hint">Dra för att titta runt<span>, scrolla för att komma närmare</span></p>
+        <button type="button" id="film-full">Helskärm</button>
+        <button type="button" id="film-exit">Avsluta</button>
+      </div>
+    </div>
 
     <div class="loading" id="loading" role="status">
       <div class="loading__pulse"></div>

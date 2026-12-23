@@ -97,7 +97,7 @@ export interface DailyStats {
   peak: { time: number; vehicles: number };
   busiestStation: { id: number; name: string; vehicles: number };
   busiestLine: { route: number; trips: number };
-  longestTrip: { route: number; headsign: string; from: string; minutes: number };
+  longestTrip: { trip: number; start: number; route: number; headsign: string; from: string; minutes: number };
   /** First metro and first boat of the morning; empty when they ran all night. */
   firsts: { mode: Mode; time: number; from: string; headsign: string }[];
 }

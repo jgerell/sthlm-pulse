@@ -2,6 +2,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
+import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { TripsLayer } from "@deck.gl/geo-layers";
 import { Map as MapLibreMap, type ExpressionSpecification } from "maplibre-gl";
 import {
@@ -39,12 +40,15 @@ import { ABOUT_HTML, CARD_ERROR, cardHeader, followButton } from "./card";
 import { cardAlertsHtml, statsHtml, warningTooltipHtml, type StatTarget } from "./info";
 import { morph } from "./morph";
 import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from "./replay";
+import { getModel, type ModelKey } from "./models";
+import { buildFor, BUILDS, createRideCamera, placeCars, shipBuild, speedAt, trainBuild, type Build, type PlacedCar } from "./ride";
 import { buildIndex, setupSearch, type SearchHit } from "./search";
+import { createFilm, type Subject } from "./film";
 import { buildFerryTrips, ferryCardHtml, type FerryTrip } from "./ferries";
 import { advanceTracks, liveCardHtml, liveTime, tracks, updateTracks, type LiveTrack } from "./live";
 import { PICTOGRAMS, REGIONAL_PICTOGRAM, ROAD_FERRY_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
 import { STATION_ICON as STATION_BADGE, stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
-import { applyDelay, buildAnimatedTrip, positionAt, type AnimatedTrip } from "./trips";
+import { applyDelay, buildAnimatedTrip, positionAt, type AnimatedTrip, type Travel } from "./trips";
 
 const CHUNK_S = 3600;
 const MIN_LOOKAHEAD_S = 20 * 60;
@@ -79,6 +83,7 @@ const START_VIEW = {
   bearing: -12,
 };
 const STATION_VIEW_ZOOM = 14.5;
+const MAX_PITCH = 60;
 
 // Must match --sidebar-w and the breakpoint in style.css.
 const SIDEBAR_WIDTH = 320;
@@ -165,6 +170,8 @@ const state = {
   /** Realtime: seconds late per trip id, and canceled trips. Empty without realtime. */
   delays: new Map<number, number>(),
   canceled: new Set<number>(),
+  /** Vehicles running late are ringed on the map (from "I tid just nu"). */
+  showLate: false,
   /** Bumped when delays shift trips, so deck.gl re-reads their timestamps. */
   delayVersion: 0,
   /** Latest delays response, for the realtime figures in "Idag i siffror". */
@@ -317,6 +324,8 @@ function quietBaseMap(map: MapLibreMap, theme: Theme): void {
   // Water labels and place names come after roads and buildings in both styles.
   state.beforeId = map.getStyle().layers.find((l) => l.id.startsWith("watername_"))?.id;
   tintBaseMap(map, theme);
+  const { sky } = THEMES[theme];
+  map.setSky({ "sky-color": sky.top, "horizon-color": sky.horizon, "fog-color": sky.horizon, "sky-horizon-blend": 0.7 });
   addBuildings(map, theme);
 }
 
@@ -447,6 +456,7 @@ function goLive(): void {
 
 /** Leaves live mode, saying what disappears with it rather than letting it vanish. */
 function leaveLive(): void {
+  hideLate();
   if (state.live && liveShown().length) setNote("Regionaltåg och fartyg syns bara live.", { ms: 5000 });
   state.live = false;
 }
@@ -455,6 +465,7 @@ function leaveLive(): void {
 function startReplay(): void {
   if (!state.network) return;
   dismissHint();
+  hideLate();
   void selectTrip(null);
   state.live = false;
   state.paused = false;
@@ -767,13 +778,23 @@ function visibleStations(zoom: number): { stations: StationDot[]; labels: Statio
   if (!state.showStations || zoom < STATION_ZOOM) return { stations: [], labels: [] };
   const { key: filterKey, shown } = stationFilter(zoom);
   const labels = zoom >= BUS_LABEL_ZOOM ? 2 : zoom >= LABEL_ZOOM ? 1 : 0;
-  const key = `${filterKey}|${labels}`;
+  const covered = coveredStations();
+  const key = `${filterKey}|${labels}|${covered.map((s) => s.name)}`;
   if (key !== stationCache.key) {
-    stationCache.stations = stationDots.filter(shown);
+    stationCache.stations = stationDots.filter((s) => shown(s) && !covered.includes(s));
     stationCache.labels = stationCache.stations.filter((s) => labels === 2 || (labels === 1 && s.major));
     stationCache.key = key;
   }
   return stationCache;
+}
+
+/** Stations the ridden vehicle stands on: their names would lie across it, and the caption has them. */
+function coveredStations(): StationDot[] {
+  const travel = ride?.travel();
+  const here = travel && positionAt(travel, ride!.time());
+  if (!here) return [];
+  const kx = 111_320 * Math.cos((here[1] * Math.PI) / 180);
+  return stationDots.filter(({ position: [lon, lat] }) => Math.hypot((lon - here[0]) * kx, (lat - here[1]) * 111_320) < 110);
 }
 
 interface WarningDot extends StationDot {
@@ -844,6 +865,7 @@ function zoomScales(zoom: number): { line: number; dot: number } {
 
 /** Where the clicked vehicle is right now, whatever kind it is. */
 function selectedPosition(): [number, number] | null {
+  if (filmSubject) return filmSubject.position();
   if (state.selected) {
     const trip = state.trips.get(state.selected.id);
     return trip ? positionAt(trip, state.simTime) : null;
@@ -855,15 +877,26 @@ function selectedPosition(): [number, number] | null {
 
 function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const scale = zoomScales(zoom);
+  // The film camera is close to the ground, where vehicles need more presence.
+  if (film?.running) scale.dot *= 1.6;
+  const cars = ride ? nearbyCars() : [];
+  if (ride) {
+    // The nearest ones are 3D cars instead.
+    dots = dots.filter((d) => !isNearRide(d.position));
+    ferries = ferries.filter((f) => !isNearRide(positionAt(f, state.simTime)));
+  }
   const theme = state.theme;
   const settings = THEMES[theme];
   // beforeId is read by MapboxOverlay in interleaved mode but isn't in the
   // layer prop types, so it's passed through a spread.
   const under = { beforeId: state.beforeId };
+  // On a ride, lines and trails lie on the ground: under the buildings, and drawn
+  // before the cars that run on them.
+  const ground = ride && map?.getLayer(BUILDINGS_LAYER) ? { beforeId: BUILDINGS_LAYER } : under;
   const lines = state.lines.filter((l) => state.enabled.has(l.mode) && state.lineModes.has(l.mode));
   const selected = state.selected ? state.trips.get(state.selected.id) : undefined;
-  const ringPosition = selectedPosition();
-  const live = liveShown();
+  const ringPosition = ride ? null : selectedPosition();
+  const live = ride ? liveShown().filter((t) => !isNearRide(t.position)) : liveShown();
   const ringColor: [number, number, number] = theme === "light" ? [28, 31, 38] : [255, 255, 255];
   const { stations, labels } = visibleStations(zoom);
   const warnings = visibleWarnings(zoom);
@@ -877,8 +910,9 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     // Under SL's lines, which share some of the same tracks.
     new PathLayer<[number, number][]>({
       id: "rail-lines",
-      ...under,
-      data: state.showRegional && state.otherLines.regional ? state.railLines : [],
+      ...ground,
+      // Too coarse for the film's close-ups.
+      data: state.showRegional && state.otherLines.regional && !film?.running ? state.railLines : [],
       getPath: (d) => d,
       // Fainter than SL's own lines, which are the subject.
       getColor: [...color(theme, "regional"), 110],
@@ -893,7 +927,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     }),
     new PathLayer<Line>({
       id: "lines",
-      ...under,
+      ...ground,
       data: lines,
       getPath: (d) => d.path,
       getColor: (d) => [...color(theme, d.colorKey), MODES[d.mode].lineAlpha],
@@ -909,7 +943,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     // The clicked vehicle's whole route, so you can see where it's heading.
     new PathLayer<AnimatedTrip>({
       id: "selected-route",
-      ...under,
+      ...ground,
       data: selected ? [selected] : [],
       getPath: (d) => d.path,
       getColor: (d) => [...color(theme, d.colorKey), 210],
@@ -924,7 +958,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     }),
     new TripsLayer<AnimatedTrip>({
       id: "trails",
-      ...under,
+      ...ground,
       data: state.visibleTrips,
       getPath: (d) => d.path,
       getTimestamps: (d) => d.timestamps,
@@ -1015,7 +1049,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     }),
     new PathLayer<[number, number][]>({
       id: "ferry-routes",
-      ...under,
+      ...ground,
       data: state.showFerries && state.otherLines.ferries ? state.ferryRoutes : [],
       getPath: (d) => d,
       getColor: [...color(theme, "roadFerry"), MODES.ferry.lineAlpha + 40],
@@ -1030,7 +1064,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     }),
     new TripsLayer<FerryTrip>({
       id: "ferry-trails",
-      ...under,
+      ...ground,
       data: ferries,
       getPath: (d) => d.path,
       getTimestamps: (d) => d.timestamps,
@@ -1080,7 +1114,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     }),
     new TripsLayer<LiveTrack>({
       id: "live-trails",
-      ...under,
+      ...ground,
       data: live,
       getPath: (d) => d.path,
       getTimestamps: (d) => d.timestamps,
@@ -1133,6 +1167,9 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       parameters: NO_DEPTH,
       updateTriggers: { getPosition: state.simTime, getFillColor: theme },
     }),
+    // Drawn before the buildings, which are see-through during a ride: a metro
+    // under the city shows through them.
+    ...carLayers(cars, ground),
     // Above the vehicles, so a disruption is never hidden under traffic.
     new IconLayer<WarningDot>({
       id: "warnings",
@@ -1150,6 +1187,23 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       pickable: true,
       parameters: NO_DEPTH,
       updateTriggers: { getIcon: theme, getPixelOffset: scale.dot },
+    }),
+    new ScatterplotLayer<Dot>({
+      id: "late-rings",
+      ...under,
+      data: state.showLate ? dots.filter((d) => (state.delays.get(d.id) ?? 0) > LATE_S) : [],
+      getPosition: (d) => d.position,
+      getRadius: (d) => MODES[d.mode].dotRadius * 2,
+      radiusUnits: "pixels",
+      radiusScale: scale.dot,
+      radiusMinPixels: 6,
+      getFillColor: [settings.warning[0], settings.warning[1], settings.warning[2], 50],
+      stroked: true,
+      getLineColor: settings.warning,
+      lineWidthUnits: "pixels",
+      getLineWidth: 1.8,
+      parameters: NO_DEPTH,
+      updateTriggers: { getFillColor: theme, getLineColor: theme },
     }),
     new ScatterplotLayer<{ position: [number, number]; mode: Mode }>({
       id: "selected-ring",
@@ -1226,6 +1280,11 @@ const els = {
   player: document.getElementById("player")!,
   replay: document.getElementById("replay") as HTMLButtonElement,
   replayLabel: document.querySelector<HTMLElement>("#replay span")!,
+  film: document.getElementById("film")!,
+  filmOpen: document.getElementById("film-open") as HTMLButtonElement,
+  filmDark: document.getElementById("film-dark")!,
+  filmCaption: document.getElementById("film-caption")!,
+  filmExit: document.getElementById("film-exit") as HTMLButtonElement,
   resetView: document.getElementById("reset-view") as HTMLButtonElement,
   note: document.getElementById("note")!,
   noteText: document.getElementById("note-text")!,
@@ -1250,6 +1309,33 @@ function setNote(text: string | null, { ms, closable = false }: { ms?: number; c
   if (ms) noteTimer = setTimeout(() => setNote(null), ms);
 }
 
+/** Later than this counts as late; the server's on-time share uses the same limit. */
+const LATE_S = 180;
+
+/** Rings the vehicles running late right now, over the whole city. */
+async function showLate(): Promise<void> {
+  goLiveAgain();
+  void selectTrip(null);
+  state.showLate = true;
+  map?.easeTo({ ...START_VIEW, duration: 900 });
+  // Coming from another time of day, the vehicles out now are still on their way.
+  for (let i = 0; i < 50 && state.loadedUntil === null; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  // Something else may have been picked meanwhile.
+  if (!state.showLate) return;
+  let late = 0;
+  for (const trip of state.visibleTrips) {
+    if ((state.delays.get(trip.id) ?? 0) > LATE_S && positionAt(trip, state.simTime)) late++;
+  }
+  const text = late ? `${late.toLocaleString("sv-SE")} fordon är mer än 3 minuter sena.` : "Inget fordon är mer än 3 minuter sent.";
+  setNote(text, { closable: true });
+}
+
+function hideLate(): void {
+  if (!state.showLate) return;
+  state.showLate = false;
+  setNote(null);
+}
+
 /** Tells a first-time visitor that the dots can be clicked. */
 function showHint(): void {
   try {
@@ -1258,7 +1344,7 @@ function showHint(): void {
     // Storage unavailable; showing it again does no harm.
   }
   const verb = window.matchMedia("(pointer: coarse)").matches ? "Tryck" : "Klicka";
-  setNote(`${verb} på en prick för att se vart den är på väg.`, { closable: true });
+  setNote(`${verb} på en prick för att se vart den är på väg, eller åka med.`, { closable: true });
   hintShown = true;
 }
 
@@ -1550,7 +1636,29 @@ function setupControls(getMap: () => MapLibreMap | null): void {
   els.badge.addEventListener("click", goLiveAgain);
   els.playToggle.addEventListener("click", togglePause);
   els.replay.addEventListener("click", toggleReplay);
-  els.noteClose.addEventListener("click", dismissHint);
+  els.filmOpen.addEventListener("click", startFilm);
+  els.filmExit.addEventListener("click", () => {
+    stopFilm();
+    stopRide();
+  });
+  setupRideLook();
+  document.getElementById("film-full")!.addEventListener("click", () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen?.().catch(() => {});
+  });
+  // Clicking or zooming the picture means you want the map back.
+  els.film.addEventListener("click", (e) => {
+    if (!(e.target as Element).closest("button")) stopFilm();
+  });
+  els.film.addEventListener("wheel", (e) => {
+    if (ride) ride.camera.zoom(Math.exp(e.deltaY * 0.0015));
+    else stopFilm();
+  }, { passive: true });
+  els.film.addEventListener("pointermove", showFilmControls);
+  els.noteClose.addEventListener("click", () => {
+    if (state.showLate) hideLate();
+    else dismissHint();
+  });
   els.playerHide.addEventListener("click", () => {
     setPlayerHidden(true);
     els.playerShow.focus();
@@ -1587,8 +1695,24 @@ function setupControls(getMap: () => MapLibreMap | null): void {
   window.addEventListener("keydown", (e) => {
     const target = e.target as Element;
     if (e.ctrlKey || e.metaKey || e.altKey || target.closest('input[type="search"]')) return;
+    if (ride) {
+      if (e.key === "Escape") stopRide();
+      else if (e.key === " " && !target.closest("button")) {
+        e.preventDefault();
+        togglePause();
+      } else if (e.key === "ArrowLeft") ride.camera.turn(-0.25);
+      else if (e.key === "ArrowRight") ride.camera.turn(0.25);
+      showFilmControls();
+      return;
+    }
+    if (film?.running) {
+      if (e.key === "Escape" || e.key === "f") stopFilm();
+      else showFilmControls();
+      return;
+    }
     if (e.key === "Escape") {
       if (sidebarOpen() && smallScreen.matches) setSidebarOpen(false);
+      else if (els.vehicle.hidden && state.showLate) hideLate();
       else void selectTrip(null);
     } else if (e.key === " ") {
       // Space would press a focused button.
@@ -1602,6 +1726,8 @@ function setupControls(getMap: () => MapLibreMap | null): void {
       goLiveAgain();
     } else if (e.key === "d") {
       toggleReplay();
+    } else if (e.key === "f") {
+      startFilm();
     } else if (/^[1-4]$/.test(e.key)) {
       setSpeed(Number(els.speedButtons[Number(e.key) - 1]!.dataset.speed));
     }
@@ -1638,6 +1764,7 @@ function setupControls(getMap: () => MapLibreMap | null): void {
     }
     const departure = target.closest<HTMLElement>("button.departure");
     if (departure) void selectTrip(Number(departure.dataset.trip));
+    if (target.closest(".vehicle__ride")) return startRide();
     if (target.closest(".vehicle__follow")) {
       if (state.following) stopFollowing();
       else startFollowing();
@@ -1799,12 +1926,14 @@ function updatePanel(counts: Map<Mode, number>, ferries: number): void {
   if (!state.scrubbing) els.slider.value = String(dayTime);
   els.slider.setAttribute("aria-valuetext", formatHm(dayTime));
   els.activity.style.setProperty("--progress", `${(dayTime / 86_400) * 100}%`);
+  // After a jump in time, the few trips in so far say nothing about how many are out.
+  const loaded = state.loadedUntil !== null;
   let total = 0;
   for (const mode of MODE_ORDER) {
     const n = counts.get(mode) ?? 0;
     // The total is what's on the map; each row still says how many are out.
     if (state.enabled.has(mode)) total += n;
-    countEls.get(mode)!.textContent = n.toLocaleString("sv-SE");
+    countEls.get(mode)!.textContent = loaded ? n.toLocaleString("sv-SE") : "–";
   }
   // GPS vehicles have no history, so outside live mode there's nothing to count.
   for (const [row, kind] of [[REGIONAL_ROW, "train"], [SHIP_ROW, "ship"]] as const) {
@@ -1818,7 +1947,7 @@ function updatePanel(counts: Map<Mode, number>, ferries: number): void {
   }
   total += ferries;
   FERRY_ROW.count!.innerHTML = `<b>${ferries.toLocaleString("sv-SE")}</b> i trafik`;
-  els.total.textContent = total.toLocaleString("sv-SE");
+  els.total.textContent = loaded ? total.toLocaleString("sv-SE") : "–";
 }
 
 // --- Vehicle card ----------------------------------------------------------
@@ -1851,6 +1980,257 @@ function followSelected(): void {
   // Let the initial fly-in and zoom gestures finish before taking over again.
   if (map.isEasing() || map.isZooming() || map.isRotating()) return;
   map.jumpTo({ center: position });
+}
+
+// --- Ride along ------------------------------------------------------------
+
+let ride: {
+  camera: ReturnType<typeof createRideCamera>;
+  /** The vehicle's path right now, and the time on that path's clock. */
+  travel(): Travel | undefined;
+  time(): number;
+  colorKey: ColorKey;
+  viewBefore: { center: [number, number]; zoom: number; pitch: number; bearing: number };
+  startedAt: number;
+  /** When the camera first got there; 0 until then. */
+  aimedAt: number;
+} | null = null;
+
+/** Meters around the camera's vehicle where others are drawn as models. */
+const CARS_WITHIN_M = 2500;
+const RIDE_MAX_PITCH = 85;
+/** Longest wait behind the dark for a GPS vehicle's direction. */
+const RIDE_WAIT_MS = 25_000;
+const RIDE_BUILDING_OPACITY = 0.55;
+
+/**
+ * A GPS vehicle's fixes as a path to travel along. With a single fix, or a ship
+ * lying still (whose fixes only drift about), the path is a meter long and
+ * points the way the vehicle says it's facing.
+ */
+function trackTravel({ vehicle, path, timestamps, position }: LiveTrack): Travel {
+  const still = vehicle.kind === "ship" && vehicle.speed !== null && vehicle.speed < 2;
+  if ((path.length < 2 || still) && vehicle.bearing !== null) {
+    const rad = (vehicle.bearing * Math.PI) / 180;
+    const [lon, lat] = position;
+    const behind: [number, number] = [
+      lon - Math.sin(rad) / (111_320 * Math.cos((lat * Math.PI) / 180)),
+      lat - Math.cos(rad) / 111_320,
+    ];
+    const end = timestamps[timestamps.length - 1]!;
+    return { path: [behind, position], timestamps: [end - 1, end], start: end - 1, end };
+  }
+  return { path, timestamps, start: timestamps[0]!, end: timestamps[timestamps.length - 1]! };
+}
+
+/** The moment a GPS vehicle is drawn at: it waits at its first and latest fix. */
+function trackTime(track: LiveTrack): number {
+  const { start, end } = trackTravel(track);
+  return Math.max(start, Math.min(liveTime(), end));
+}
+
+function tripBuild(trip: AnimatedTrip): Build {
+  const route = state.network?.routes[trip.route];
+  return buildFor(trip.mode, route?.desc ?? "", route?.name ?? "");
+}
+const trackBuild = ({ vehicle }: LiveTrack): Build =>
+  vehicle.kind === "ship" ? shipBuild(vehicle.operator, vehicle.name, vehicle.length) : trainBuild(vehicle.name);
+
+function isNearRide(position: [number, number] | null): boolean {
+  if (!position || !map || !ride) return false;
+  const travel = ride.travel();
+  const here = travel && positionAt(travel, ride.time());
+  if (!here) return false;
+  return Math.hypot((position[0] - here[0]) * 56_800, (position[1] - here[1]) * 111_320) < CARS_WITHIN_M;
+}
+
+function nearbyCars(): PlacedCar[] {
+  const cars: PlacedCar[] = [];
+  const add = (travel: Travel, t: number, build: Build) => {
+    for (const car of placeCars(travel, t, build)) cars.push(car);
+  };
+  for (const trip of state.visibleTrips) {
+    if (isNearRide(positionAt(trip, state.simTime))) add(trip, state.simTime, tripBuild(trip));
+  }
+  for (const ferry of ferryDots()) {
+    if (isNearRide(positionAt(ferry, state.simTime))) add(ferry, state.simTime, BUILDS.roadFerry);
+  }
+  for (const track of liveShown()) {
+    if (!isNearRide(track.position)) continue;
+    add(trackTravel(track), trackTime(track), trackBuild(track));
+  }
+  return cars;
+}
+
+/** Windows are dark by day; in the dark themes the lights are on. */
+const GLASS: Record<Theme, [number, number, number]> = {
+  light: [44, 54, 66],
+  dark: [255, 214, 150],
+  neon: [255, 206, 170],
+};
+
+/** One set of layers per kind of car, drawn as many times as there are of it. */
+function carLayers(cars: PlacedCar[], ground: { beforeId?: string }) {
+  const byModel = new Map<ModelKey, PlacedCar[]>();
+  for (const car of cars) {
+    const group = byModel.get(car.model);
+    if (group) group.push(car);
+    else byModel.set(car.model, [car]);
+  }
+  const { theme } = state;
+  return [...byModel].flatMap(([key, data]) => {
+    const { body, glass } = getModel(key);
+    const part = (name: string, mesh: typeof body, getColor: [number, number, number], lit = true) =>
+      new SimpleMeshLayer<PlacedCar>({
+        id: `car-${key}-${name}`,
+        ...ground,
+        data,
+        mesh,
+        getPosition: (car) => car.position,
+        getOrientation: (car) => [0, car.yaw, 0],
+        getScale: (car) => [car.scale, car.scale, car.scale],
+        getColor,
+        material: lit ? { ambient: 0.62, diffuse: 0.5, shininess: 24, specularColor: [40, 40, 40] } : false,
+        updateTriggers: { getColor: theme },
+      });
+    return [
+      part("body", body, theme === "light" ? [255, 255, 255] : [224, 226, 236]),
+      // Lit windows glow evenly; daylight falls on dark ones.
+      part("glass", glass, GLASS[theme], theme === "light"),
+    ];
+  });
+}
+
+function startRide(): void {
+  if (!map || ride || !selectedPosition()) return;
+  const { selected, liveSelected, ferrySelected } = state;
+  const trip = selected && state.trips.get(selected.id);
+  const track = liveSelected ? tracks.get(liveSelected) : undefined;
+  const ferry = ferrySelected !== null ? state.ferries[ferrySelected] : undefined;
+  const build = trip ? tripBuild(trip) : track ? trackBuild(track) : BUILDS.roadFerry;
+  const { lng, lat } = map.getCenter();
+  stopFollowing();
+  hideLate();
+  setNote(null);
+  // Faster than this is a blur, and the ride is over in moments.
+  if (state.speed > 10) setSpeed(1);
+  if (state.paused) togglePause();
+  ride = {
+    camera: createRideCamera(map, build),
+    // Undefined once a GPS vehicle has left the feed.
+    travel: () => trip ?? ferry ?? (track && tracks.get(track.vehicle.id) === track ? trackTravel(track) : undefined),
+    time: () => (track ? trackTime(track) : state.simTime),
+    colorKey: trip?.colorKey ?? (track ? LIVE_STYLE[track.vehicle.kind].colorKey : "roadFerry"),
+    viewBefore: { center: [lng, lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() },
+    startedAt: performance.now(),
+    aimedAt: 0,
+  };
+  els.film.hidden = false;
+  els.film.dataset.mode = "ride";
+  els.filmDark.dataset.on = "";
+  document.documentElement.dataset.film = "";
+  filmCaption = rideCaption;
+  morph(els.filmCaption, rideCaption());
+  delete els.filmCaption.dataset.hidden;
+  els.filmExit.focus({ preventScroll: true });
+  showFilmControls();
+}
+
+function rideFrame(dt: number): void {
+  if (!ride || !map) return;
+  // The camera moves once the picture has faded, and shows when the map has loaded.
+  const since = performance.now() - ride.startedAt;
+  if (since < 700) return;
+  if (map.getMaxPitch() !== RIDE_MAX_PITCH) {
+    map.setMaxPitch(RIDE_MAX_PITCH);
+    if (map.getLayer(BUILDINGS_LAYER)) map.setPaintProperty(BUILDINGS_LAYER, "fill-extrusion-opacity", RIDE_BUILDING_OPACITY);
+  }
+  const travel = ride.travel();
+  if (travel && travel.path.length >= 2) ride.aimedAt ||= performance.now();
+  // A GPS vehicle new to the map has one fix, and no direction until the next.
+  if (travel && travel.path.length < 2 && since < RIDE_WAIT_MS) return;
+  if (!travel || !ride.camera.frame(travel, ride.time(), dt)) {
+    const live = state.liveSelected !== null;
+    stopRide();
+    setNote(live ? "Ingen ny position har kommit in." : "Turen är slut.", { ms: 5000 });
+    return;
+  }
+  if ("on" in els.filmDark.dataset && map.getPitch() > MAX_PITCH && (map.areTilesLoaded() || performance.now() - ride.aimedAt > 4000)) delete els.filmDark.dataset.on;
+}
+
+function stopRide(): void {
+  if (!ride || !map) return;
+  const { viewBefore } = ride;
+  ride = null;
+  hideFilmCaption();
+  delete els.film.dataset.mode;
+  delete els.filmDark.dataset.on;
+  delete document.documentElement.dataset.film;
+  els.film.hidden = true;
+  if (document.fullscreenElement) void document.exitFullscreen();
+  // Down to a pitch the map allows before the limit comes back.
+  map.jumpTo({ pitch: Math.min(map.getPitch(), MAX_PITCH) });
+  map.setMaxPitch(MAX_PITCH);
+  addBuildings(map, state.theme);
+  padMap(false);
+  // Out again, but to where the vehicle has got to.
+  map.flyTo({ ...viewBefore, center: selectedPosition() ?? viewBefore.center, duration: 1800 });
+  els.vehicle.querySelector<HTMLElement>(".vehicle__ride")?.focus({ preventScroll: true });
+}
+
+/** Line, destination, next stop and speed. */
+function rideCaption(): string {
+  const travel = ride?.travel();
+  if (!ride || !travel) return "";
+  let badge = "";
+  let title = "";
+  let sub = "";
+  const details = state.selected?.details;
+  const trip = state.selected ? state.trips.get(state.selected.id) : undefined;
+  const ferry = state.ferrySelected !== null ? state.ferries[state.ferrySelected] : undefined;
+  const vehicle = state.liveSelected ? tracks.get(state.liveSelected)?.vehicle : undefined;
+  // GPS vehicles report their own speed.
+  const speed = `${Math.round(vehicle?.speed ?? speedAt(travel, ride.time()) * 3.6)} km/h`;
+  if (trip) {
+    badge = state.network?.routes[trip.route]?.name ?? "";
+    title = details ? `mot ${details.headsign}` : MODES[trip.mode].label;
+    const t = state.simTime - trip.delay;
+    const next = details?.calls.find((c) => c.departure >= t);
+    if (next) {
+      const minutes = Math.round((next.arrival - t) / 60);
+      sub = next.arrival <= t ? `Vid ${next.name}` : `${next.name} ${minutes < 1 ? "strax" : `om ${minutes} min`}`;
+    }
+  } else if (ferry) {
+    title = ferry.route;
+    sub = `${ferry.from} → ${ferry.to}`;
+  } else if (vehicle) {
+    title = vehicle.name;
+    sub = travel.path.length < 2 ? "Väntar på nästa position…" : vehicle.to ? `mot ${vehicle.to}` : vehicle.operator;
+  }
+  const tile = badge ? `<span class="vehicle__badge" style="${badgeStyle(color(state.theme, ride.colorKey))}">${escapeHtml(badge)}</span>` : "";
+  return `${tile}<strong>${escapeHtml(title)}</strong><span>${escapeHtml(sub)}</span><em>${speed}</em>`;
+}
+
+/** Dragging looks around; let go and the view swings back to the front. */
+function setupRideLook(): void {
+  let lastX: number | null = null;
+  els.film.addEventListener("pointerdown", (e) => {
+    if (!ride || (e.target as Element).closest("button")) return;
+    lastX = e.clientX;
+    els.film.setPointerCapture(e.pointerId);
+    ride.camera.setDragging(true);
+  });
+  els.film.addEventListener("pointermove", (e) => {
+    if (!ride || lastX === null) return;
+    ride.camera.turn(((lastX - e.clientX) / window.innerWidth) * 2.6);
+    lastX = e.clientX;
+  });
+  const release = () => {
+    lastX = null;
+    ride?.camera.setDragging(false);
+  };
+  els.film.addEventListener("pointerup", release);
+  els.film.addEventListener("pointercancel", release);
 }
 
 /** Clears whatever is selected, ready for something else (or nothing). */
@@ -1935,9 +2315,33 @@ async function openStat(target: StatTarget): Promise<void> {
   const network = state.network;
   if (!network) return;
   if (smallScreen.matches) setSidebarOpen(false);
+  if (target === "late") {
+    if (state.showLate) hideLate();
+    else await showLate();
+    return;
+  }
+  hideLate();
   if (target === "peak") {
     void selectTrip(null);
     jumpTo(network.stats.peak.time);
+    map?.easeTo({ ...START_VIEW, duration: 900 });
+  } else if (target === "replay") {
+    map?.easeTo({ ...START_VIEW, duration: 900 });
+    startReplay();
+  } else if (target === "network") {
+    void selectTrip(null);
+    map?.fitBounds(networkBounds(network), { pitch: 0, bearing: 0, padding: { top: 80, right: 40, bottom: 150, left: 40 }, duration: 1800 });
+    const { distanceKm, trips } = network.stats;
+    setNote(`${trips.toLocaleString("sv-SE")} turer kör ${distanceKm.toLocaleString("sv-SE")} km på ett dygn.`, { ms: 7000 });
+  } else if (target === "longest") {
+    const { trip: id, start } = network.stats.longestTrip;
+    const running = state.trips.get(id);
+    if (!running || !positionAt(running, state.simTime)) {
+      // It runs at another time of day: go there, just after it has set off.
+      jumpTo(start + 5 * 60);
+      setNote(`Turen avgår ${formatHm(start)}.`, { ms: 6000 });
+    }
+    await openWhenLoaded(id);
   } else if (target === "station") {
     openStation(network.stats.busiestStation.id);
   } else if (target === "line") {
@@ -1948,12 +2352,28 @@ async function openStat(target: StatTarget): Promise<void> {
     const id = state.realtime?.latest?.trip;
     if (id === undefined) return;
     goLiveAgain();
-    // Its trip may still be on its way from the server.
-    for (let i = 0; i < 40 && !state.trips.has(id); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    const trip = state.trips.get(id);
-    if (trip && positionAt(trip, state.simTime)) openVehicle(id);
-    else setNote("Det fordonet är inte ute just nu.", { ms: 5000 });
+    await openWhenLoaded(id);
   }
+}
+
+/** Follows a vehicle whose trip may still be on its way from the server. */
+async function openWhenLoaded(id: number): Promise<void> {
+  for (let i = 0; i < 40 && !state.trips.has(id); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const trip = state.trips.get(id);
+  if (trip && positionAt(trip, state.simTime)) openVehicle(id);
+  else setNote("Det fordonet är inte ute just nu.", { ms: 5000 });
+}
+
+/** The box around today's stations, south-west to north-east, without the few most remote. */
+function networkBounds(network: Network): [[number, number], [number, number]] {
+  const edges = (values: number[]) => {
+    values.sort((a, b) => a - b);
+    const cut = Math.floor(values.length * 0.01);
+    return [values[cut]!, values[values.length - 1 - cut]!] as const;
+  };
+  const [west, east] = edges(network.stations.map((s) => s.lon));
+  const [south, north] = edges(network.stations.map((s) => s.lat));
+  return [[west, south], [east, north]];
 }
 
 async function selectTrip(id: number | null): Promise<void> {
@@ -2109,7 +2529,7 @@ function updateVehicleCard(): void {
     const status = atStop
       ? `Vid <strong>${escapeHtml(next.name)}</strong>`
       : `Nästa <strong>${escapeHtml(next.name)}</strong>
-         <span class="vehicle__eta">${minutes === 0 ? "nu" : `om ${minutes} min`}</span>`;
+         <span class="vehicle__eta">${minutes === 0 ? "Nu" : `om ${minutes} min`}</span>`;
     const upcoming = calls
       .slice(nextIndex, nextIndex + 6)
       .map((c) => `<li><time>${formatHm(c.arrival + trip.delay)}</time><span>${escapeHtml(c.name)}</span></li>`)
@@ -2160,6 +2580,147 @@ function hideLoading(): void {
   els.loading.classList.add("is-hidden");
 }
 
+// --- Film mode -------------------------------------------------------------
+
+let film: ReturnType<typeof createFilm> | null = null;
+/** The view to come back to. */
+let viewBeforeFilm: { center: [number, number]; zoom: number; pitch: number; bearing: number } | null = null;
+/** The vehicle in the picture, ringed on the map. */
+let filmSubject: Subject | null = null;
+/** The caption's current HTML; null while there is none. Also tells one shot's from the next. */
+let filmCaption: (() => string) | null = null;
+let filmControlsTimer: ReturnType<typeof setTimeout> | undefined;
+let wakeLock: { release(): Promise<void> } | null = null;
+
+// Only vehicles around the city: far out there is little to see around them.
+const FILM_AREA_DEG = 0.14;
+
+/** Vehicles the camera may follow, among the modes switched on. */
+function filmSubjects(): Subject[] {
+  const near = (p: [number, number] | null) =>
+    p !== null && Math.hypot((p[0] - START_VIEW.center[0]) * 0.51, p[1] - START_VIEW.center[1]) < FILM_AREA_DEG;
+  const subjects: Subject[] = [];
+  for (const trip of state.visibleTrips) {
+    // Long enough left for a shot.
+    if (!near(positionAt(trip, state.simTime)) || !positionAt(trip, state.simTime + 30)) continue;
+    subjects.push({
+      group: trip.mode,
+      colorKey: trip.colorKey,
+      position: (ahead = 0) => positionAt(trip, state.simTime + ahead),
+      caption: async () => {
+        const name = state.network?.routes[trip.route]?.name ?? "";
+        const { headsign, calls } = await fetchTripDetails(trip.id);
+        return () => {
+          const next = calls.find((c) => c.departure >= state.simTime - trip.delay);
+          const { label } = MODES[trip.mode];
+          return { badge: name, title: `mot ${headsign}`, sub: next ? `${label}, nästa ${next.name}` : label };
+        };
+      },
+    });
+  }
+  for (const ferry of ferryDots()) {
+    if (!near(positionAt(ferry, state.simTime)) || !positionAt(ferry, state.simTime + 30)) continue;
+    subjects.push({
+      group: "roadFerry",
+      colorKey: "roadFerry",
+      position: (ahead = 0) => positionAt(ferry, state.simTime + ahead),
+      caption: async () => () => ({ badge: "", title: ferry.route, sub: `${ferry.from} → ${ferry.to}` }),
+    });
+  }
+  return subjects;
+}
+
+/** Shows what's in the picture: the vehicle, or the time and how much is moving. */
+async function showFilmCaption(subject: Subject | null): Promise<void> {
+  let caption = () =>
+    `<strong>${formatHm(state.simTime)}</strong><span>${els.total.textContent} fordon rör sig genom Stockholm</span>`;
+  if (subject) {
+    try {
+      const current = await subject.caption();
+      const style = badgeStyle(color(state.theme, subject.colorKey));
+      caption = () => {
+        const { badge, title, sub } = current();
+        const tile = badge ? `<span class="vehicle__badge" style="${style}">${escapeHtml(badge)}</span>` : "";
+        return `${tile}<strong>${escapeHtml(title)}</strong><span>${escapeHtml(sub)}</span>`;
+      };
+    } catch (err) {
+      console.error(err);
+      return;
+    }
+  }
+  // Another cut may have come while the details were on their way.
+  if (filmSubject !== subject || !film?.running) return;
+  filmCaption = caption;
+  morph(els.filmCaption, caption());
+  delete els.filmCaption.dataset.hidden;
+}
+
+function hideFilmCaption(): void {
+  filmCaption = null;
+  els.filmCaption.dataset.hidden = "";
+}
+
+/** The buttons (and the pointer) appear when the mouse moves and leave again. */
+function showFilmControls(): void {
+  els.film.dataset.controls = "";
+  clearTimeout(filmControlsTimer);
+  filmControlsTimer = setTimeout(() => {
+    // Keyboard users keep the button they've moved to.
+    if (!els.film.querySelector(":focus-visible")) delete els.film.dataset.controls;
+  }, 2500);
+}
+
+function startFilm(): void {
+  if (!map || !state.network || film?.running || ride) return;
+  dismissHint();
+  hideLate();
+  setNote(null);
+  void selectTrip(null);
+  endReplay();
+  // Real speed: any faster and the ride turns into a blur.
+  state.speed = 1;
+  state.paused = false;
+  updateControls();
+  const { lng, lat } = map.getCenter();
+  viewBeforeFilm = { center: [lng, lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
+  film ??= createFilm({
+    map,
+    subjects: filmSubjects,
+    onShot: (subject) => {
+      filmSubject = subject;
+      void showFilmCaption(subject);
+    },
+    setDark: (dark) => {
+      els.filmDark.toggleAttribute("data-on", dark);
+      if (dark) hideFilmCaption();
+    },
+    still: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  });
+  els.film.hidden = false;
+  document.documentElement.dataset.film = "";
+  film.start(performance.now());
+  els.filmExit.focus({ preventScroll: true });
+  showFilmControls();
+  // Keeps the screen on where the browser allows it (only over HTTPS).
+  void (navigator as { wakeLock?: { request(type: "screen"): Promise<typeof wakeLock> } }).wakeLock
+    ?.request("screen").then((lock) => (wakeLock = lock)).catch(() => {});
+}
+
+function stopFilm(): void {
+  if (!film?.running) return;
+  film.stop();
+  filmSubject = null;
+  hideFilmCaption();
+  delete document.documentElement.dataset.film;
+  els.film.hidden = true;
+  if (document.fullscreenElement) void document.exitFullscreen();
+  void wakeLock?.release();
+  wakeLock = null;
+  padMap(false);
+  if (viewBeforeFilm) map?.flyTo({ ...viewBeforeFilm, duration: 1800 });
+  els.filmOpen.focus({ preventScroll: true });
+}
+
 // --- Main loop -------------------------------------------------------------
 
 async function main(): Promise<void> {
@@ -2172,7 +2733,7 @@ async function main(): Promise<void> {
     container: "map",
     style: THEMES[state.theme].mapStyle,
     ...START_VIEW,
-    maxPitch: 60,
+    maxPitch: MAX_PITCH,
     // The view is kept in the address, so it can be shared.
     hash: "karta",
     locale: { "Map.Title": "Karta över Stockholms kollektivtrafik", "AttributionControl.ToggleAttribution": "Visa eller dölj kartans källor" },
@@ -2302,13 +2863,16 @@ async function main(): Promise<void> {
     dots.sort((a, b) => MODES[a.mode].dotRadius - MODES[b.mode].dotRadius);
 
     if (state.live) advanceTracks();
-    followSelected();
+    if (ride) rideFrame(dt);
+    else if (film?.running) film.frame(now);
+    else followSelected();
     const ferries = ferryDots();
     overlay.setProps({ layers: buildLayers(dots, ferries, loadedMap.getZoom()) });
 
     if (now - lastPanelUpdate > 250) {
       updatePanel(counts, ferries.length);
       updateVehicleCard();
+      if (filmCaption) morph(els.filmCaption, filmCaption());
       lastPanelUpdate = now;
     }
     requestAnimationFrame(frame);

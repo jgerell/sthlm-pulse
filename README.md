@@ -27,6 +27,11 @@ Trafiklab, Trafikverket and AISStream. Deployed with Docker and Caddy.
   timetable.
 - **The day in 80 seconds.** Play the whole day from four in the morning, with
   captions from today's timetable: the first metro, the first boat, the peak.
+- **Ride along.** Travel just behind any vehicle, over the rooftops, among
+  3D models of the real fleet, from the C20 metro trains to the yellow road
+  ferries. Drag to look around.
+- **Film mode.** The interface steps aside and the camera cuts between vehicles
+  and views of the city by itself. Made for a screen in the background.
 - **Realtime delays.** Each trip is shifted by how late it is running, and
   canceled trips disappear.
 - **Time travel.** Scrub to any time of day, pause, or play at 10×, 60× or

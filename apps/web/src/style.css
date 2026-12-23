@@ -201,7 +201,7 @@ input {
   font-size: 13px;
   font-weight: 500;
   color: var(--muted);
-  transition: background 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, color 0.15s;
 }
 
 .masthead__about:hover {
@@ -290,9 +290,12 @@ input {
 .sidebar__body {
   flex: 1;
   min-height: 0;
-  margin-top: 74px;
+  margin-top: 62px;
   overflow-y: auto;
-  padding: 4px 18px 18px;
+  padding: 16px 18px 26px;
+  /* Rows fade out under the masthead instead of being cut off. */
+  -webkit-mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 26px), transparent);
+  mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 26px), transparent);
   scrollbar-width: thin;
   scrollbar-color: rgba(var(--tint-rgb), 0.25) transparent;
 }
@@ -306,7 +309,7 @@ input {
   padding: 0;
   border-radius: 8px;
   color: var(--muted);
-  transition: background 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, color 0.15s;
 }
 
 .icon-button:hover {
@@ -324,6 +327,10 @@ input {
   stroke-linejoin: round;
 }
 
+/* Buttons give a little when pressed. */
+:is(.icon-button, .masthead__about, .chip, .replay, .film-open, .play, .vehicle__follow, .film__controls button, .themes button, .speed button):active:not(:disabled) {
+  scale: 0.96;
+}
 
 /* --- Toggle groups ------------------------------------------------------- */
 
@@ -479,7 +486,7 @@ input {
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--muted);
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, border-color 0.15s, color 0.15s;
 }
 
 .chip:hover {
@@ -518,14 +525,39 @@ input {
   border-top: 1px solid var(--border);
 }
 
+/* Every figure leads to what it's about on the map. */
 .stat {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 1px 12px;
-  align-items: baseline;
-  width: 100%;
-  padding: 8px 0;
+  grid-template-columns: auto 1fr 16px;
+  gap: 1px 6px;
+  align-items: center;
+  width: calc(100% + 16px);
+  min-height: 48px;
+  margin: 0 -8px;
+  padding: 7px 8px;
+  border-radius: 9px;
   text-align: left;
+  transition: scale 0.15s var(--ease), background 0.15s;
+}
+
+.stat:hover {
+  background: rgba(var(--tint-rgb), 0.07);
+}
+
+.stat__go {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 0.15s, transform 0.15s var(--ease);
+}
+
+.stat:hover .stat__go {
+  stroke: var(--text);
+  transform: translateX(2px);
 }
 
 .stat__label {
@@ -546,18 +578,6 @@ input {
   color: var(--muted);
 }
 
-/* Figures that lead to what they're about on the map. */
-.stat--link .stat__value {
-  text-decoration: underline;
-  text-decoration-color: rgba(var(--tint-rgb), 0.35);
-  text-underline-offset: 4px;
-}
-
-.stat--link:hover .stat__value {
-  color: var(--accent);
-  text-decoration-color: currentColor;
-}
-
 /* --- Player -------------------------------------------------------------- */
 
 /* Clock, timeline and speed float at the bottom of the map, centered in the
@@ -569,12 +589,13 @@ input {
   z-index: 1;
   display: grid;
   grid-template-areas:
-    "now timeline replay"
-    "now timeline speed";
-  grid-template-columns: auto 1fr auto;
+    "now timeline replay film"
+    "now timeline speed speed";
+  grid-template-columns: auto 1fr auto auto;
   align-items: center;
-  gap: 8px 26px;
-  width: min(820px, calc(100vw - var(--sidebar-w) - 48px));
+  column-gap: 8px;
+  row-gap: 8px;
+  width: min(860px, calc(100vw - var(--sidebar-w) - 48px));
   padding: 14px 20px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -587,6 +608,7 @@ input {
 }
 
 :root[data-sidebar="collapsed"] .player {
+  width: min(860px, calc(100vw - 40px));
   transform: translateX(-50%);
 }
 
@@ -737,7 +759,7 @@ input {
   font-weight: 600;
   color: var(--on-accent);
   white-space: nowrap;
-  transition: background 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, color 0.15s;
 }
 
 .replay:hover {
@@ -749,6 +771,27 @@ input {
   color: var(--text);
 }
 
+.film-open {
+  grid-area: film;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(var(--tint-rgb), 0.06);
+  font-size: 13px;
+  font-weight: 600;
+  transition: scale 0.15s var(--ease), background 0.15s;
+}
+
+.film-open:hover {
+  background: rgba(var(--tint-rgb), 0.13);
+}
+
+.film-open svg,
 .replay svg {
   width: 17px;
   height: 17px;
@@ -770,7 +813,7 @@ input {
   border-radius: 50%;
   background: rgba(var(--tint-rgb), 0.06);
   color: var(--text);
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, border-color 0.15s, color 0.15s;
 }
 
 .play:hover {
@@ -818,7 +861,7 @@ input {
 .live.is-paused {
   color: var(--warn);
   background: rgba(var(--warn-rgb), 0.1);
-  transition: background 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s;
 }
 
 .live.is-paused:hover {
@@ -848,9 +891,6 @@ input {
   margin-top: 4px;
   font-size: 12px;
   color: var(--muted);
-}
-
-.total {
   white-space: nowrap;
 }
 
@@ -865,6 +905,7 @@ input {
 .timeline {
   --thumb: 14px;
   grid-area: timeline;
+  margin: 0 18px;
   position: relative;
 }
 
@@ -979,7 +1020,7 @@ input {
 
 .speed {
   grid-area: speed;
-  grid-template-columns: repeat(4, 44px);
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
 }
 
 .themes {
@@ -994,7 +1035,7 @@ input {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
-  transition: background 0.15s, color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, color 0.15s;
 }
 
 .speed button:hover,
@@ -1028,10 +1069,14 @@ input {
   backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--shadow);
   font-size: 13px;
+  animation: card-in 0.28s var(--ease);
 }
 
-.vehicle[hidden] {
-  display: none;
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
 }
 
 .vehicle__header {
@@ -1128,7 +1173,13 @@ input {
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
-  transition: background 0.15s, border-color 0.15s;
+  transition: scale 0.15s var(--ease), background 0.15s, border-color 0.15s;
+}
+
+.vehicle__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 .vehicle__follow:hover {
@@ -1611,6 +1662,151 @@ button.departure:hover {
   color: var(--muted);
 }
 
+/* --- Film mode ----------------------------------------------------------- */
+
+/* The interface steps aside; only the picture and a caption are left. */
+:root[data-film] :is(.masthead, .sidebar, .player, .player-show, .vehicle) {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.5s, visibility 0s 0.5s;
+}
+
+.film {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  cursor: none;
+}
+
+.film[data-controls] {
+  cursor: default;
+}
+
+/* Riding along, dragging looks around. */
+.film[data-mode="ride"] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.film[data-mode="ride"]:active {
+  cursor: grabbing;
+}
+
+.film__caption em {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  align-self: center;
+  min-width: 84px;
+  margin-left: 14px;
+  font-size: 20px;
+  font-style: normal;
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.film__dark {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  opacity: 0;
+  transition: opacity 0.7s ease-in-out;
+}
+
+.film__dark[data-on] {
+  opacity: 1;
+}
+
+.film__caption {
+  position: absolute;
+  bottom: 40px;
+  left: 40px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 2px 14px;
+  align-items: center;
+  max-width: min(560px, calc(100vw - 48px));
+  padding: 14px 20px 14px 16px;
+  border-radius: 14px;
+  background: var(--panel);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  /* Comes in once the picture has. */
+  transition: opacity 0.6s 0.7s, transform 0.6s var(--ease) 0.7s;
+}
+
+.film__caption[data-hidden],
+.film__caption:empty {
+  transition-delay: 0s;
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.film__caption .vehicle__badge {
+  grid-row: 1 / 3;
+  align-self: center;
+  padding: 8px 12px;
+  font-size: 22px;
+}
+
+.film__caption strong {
+  grid-column: 2;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.film__caption > span:not(.vehicle__badge) {
+  grid-column: 2;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.film__controls {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  display: flex;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.film[data-controls] .film__controls,
+.film__controls:focus-within:has(:focus-visible) {
+  opacity: 1;
+}
+
+/* Only a ride can be looked around in. */
+.film__hint {
+  display: none;
+  margin: 0;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  font-size: 14px;
+  line-height: 44px;
+  color: var(--muted);
+}
+
+.film[data-mode="ride"] .film__hint {
+  display: block;
+}
+
+.film__controls button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-solid);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.film__controls button:hover {
+  background: color-mix(in srgb, var(--panel-solid) 85%, var(--text));
+}
+
 /* --- Loading ------------------------------------------------------------- */
 
 .loading {
@@ -1651,7 +1847,7 @@ button.departure:hover {
 /* The credits have to stay readable; MapLibre's own compact style is black. */
 .maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact {
   background: var(--attrib-bg);
-  font-family: inherit;
+  font-family: "Barlow", system-ui, sans-serif;
   font-size: 12px;
   color: var(--muted);
 }
@@ -1677,27 +1873,38 @@ button.departure:hover {
 /* --- Medium screens ------------------------------------------------------ */
 
 /* When the player gets narrow (the sidebar open on a medium screen, or any
-   screen below ~820px), the timeline moves to a row of its own below the
+   screen below ~740px), the timeline moves to a row of its own below the
    clock and speeds, so it keeps its width. */
 @media (max-width: 1100px) {
   :root[data-sidebar="open"] .player {
     grid-template-areas:
-      "now replay"
-      "now speed"
-      "timeline timeline";
-    grid-template-columns: 1fr auto;
-    gap: 8px 16px;
+      "now replay film"
+      "now speed speed"
+      "timeline timeline timeline";
+    grid-template-columns: 1fr auto auto;
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 740px) {
   .player {
     grid-template-areas:
-      "now replay"
-      "now speed"
-      "timeline timeline";
-    grid-template-columns: 1fr auto;
-    gap: 8px 16px;
+      "now replay film"
+      "now speed speed"
+      "timeline timeline timeline";
+    grid-template-columns: 1fr auto auto;
+  }
+}
+
+/* A phone on its side: the strip hugs the bottom and leaves the card what's above it. */
+@media (max-height: 500px) {
+  .player {
+    bottom: 28px;
+    padding: 8px 16px;
+  }
+
+  .vehicle {
+    top: 14px;
+    max-height: calc(100dvh - 172px);
   }
 }
 
@@ -1722,6 +1929,7 @@ button.departure:hover {
   .masthead__about,
   .chip,
   .replay,
+  .film-open,
   .speed button,
   .themes button,
   .search input,
@@ -1777,6 +1985,14 @@ button.departure:hover {
   }
 }
 
+/* No keyboard, no wheel. */
+@media (pointer: coarse) {
+  .about__keyboard,
+  .film__hint span {
+    display: none;
+  }
+}
+
 /* --- Small screens ------------------------------------------------------- */
 
 @media (max-width: 640px) {
@@ -1814,10 +2030,11 @@ button.departure:hover {
     right: 12px;
     bottom: 40px;
     grid-template-areas:
-      "now replay"
-      "timeline timeline"
-      "speed speed";
-    gap: 12px;
+      "now now film"
+      "timeline timeline timeline"
+      "replay speed speed";
+    grid-template-columns: 1fr auto auto;
+    gap: 12px 10px;
     width: auto;
     padding: 14px;
     transform: none;
@@ -1845,7 +2062,52 @@ button.departure:hover {
   }
 
   .speed {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, 44px);
+    gap: 0;
+    padding: 0;
+  }
+
+  .timeline {
+    margin: 0;
+  }
+
+  /* Two lines if it has to, beside the speeds. */
+  .replay {
+    height: auto;
+    padding: 0 8px;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  .replay svg {
+    display: none;
+  }
+
+  .film__caption {
+    bottom: 64px;
+    left: 16px;
+  }
+
+  .film__controls {
+    top: 14px;
+    right: 14px;
+  }
+
+  /* On a ride the vehicle fills the lower half, so the caption goes in the sky. */
+  .film[data-mode="ride"] .film__caption {
+    top: 70px;
+    right: 14px;
+    bottom: auto;
+    left: 14px;
+    max-width: none;
+  }
+
+  .film__hint {
+    position: fixed;
+    bottom: 52px;
+    left: 50%;
+    width: max-content;
+    transform: translateX(-50%);
   }
 
   .note {
@@ -1868,10 +2130,6 @@ button.departure:hover {
 }
 
 @media (max-width: 380px) {
-  .replay svg {
-    display: none;
-  }
-
   .clock {
     font-size: 26px;
   }

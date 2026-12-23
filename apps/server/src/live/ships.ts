@@ -226,7 +226,7 @@ const PORTS: Record<string, string> = {
 function destination(text: string): string {
   const named = text.replace(/\b([A-Z]{2}) ?([A-Z]{3})\b/g, (code, country: string, port: string) =>
     PORTS[country + port] ?? code);
-  return titleCase(named.replace(/\s*<>\s*/g, " ↔ ").replace(/\s*>\s*/g, " → "));
+  return titleCase(named.replace(/\s*<-*>\s*/g, " ↔ ").replace(/\s*-*>\s*/g, " → "));
 }
 
 /** "SILJA SERENADE" -> "Silja Serenade". */

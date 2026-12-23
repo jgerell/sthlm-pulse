@@ -13,7 +13,7 @@ export interface DailyStats {
   peak: { time: number; vehicles: number };
   busiestStation: { id: number; name: string; vehicles: number };
   busiestLine: { route: number; trips: number };
-  longestTrip: { route: number; headsign: string; from: string; minutes: number };
+  longestTrip: { trip: number; start: number; route: number; headsign: string; from: string; minutes: number };
   /** The first metro and the first boat of the morning, for the day replay. */
   firsts: { mode: Mode; time: number; from: string; headsign: string }[];
 }
@@ -80,6 +80,8 @@ export function dailyStats(network: Network): DailyStats {
     busiestStation: { id: busiest, name: network.stations[busiest]!.name, vehicles: perStation[busiest]! },
     busiestLine: { route: busiestRoute, trips: busiestCount },
     longestTrip: {
+      trip: network.trips.indexOf(longest),
+      start: longest.start,
       route: longest.route,
       headsign: longest.headsign,
       from: network.stations[longest.calls[0]!]?.name ?? "",

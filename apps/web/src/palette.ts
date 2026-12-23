@@ -62,6 +62,8 @@ export interface ThemeSettings {
   mapStyle: string;
   /** Replaces the base map's land and water colors, for themes sharing a map style. */
   tint?: { land: string; water: string };
+  /** Above the horizon when riding along. */
+  sky: { top: string; horizon: string };
   /** Opacity of the base map's roads, kept low so transit lines stand out. */
   roadOpacity: number;
   /** Ring around rail vehicle dots, separating them from their own line. */
@@ -85,6 +87,7 @@ export interface ThemeSettings {
 export const THEMES: Record<Theme, ThemeSettings> = {
   dark: {
     mapStyle: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+    sky: { top: "#0a0d16", horizon: "#33405a" },
     roadOpacity: 0.45,
     dotRing: [240, 242, 246, 230],
     glow: false,
@@ -98,6 +101,7 @@ export const THEMES: Record<Theme, ThemeSettings> = {
   },
   light: {
     mapStyle: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+    sky: { top: "#a9cbe6", horizon: "#f4efe4" },
     roadOpacity: 0.6,
     dotRing: [255, 255, 255, 255],
     glow: false,
@@ -112,6 +116,7 @@ export const THEMES: Record<Theme, ThemeSettings> = {
   neon: {
     mapStyle: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
     tint: { land: "#0a0716", water: "#1c1a3d" },
+    sky: { top: "#0a0620", horizon: "#7a2f8f" },
     roadOpacity: 0.55,
     dotRing: null,
     glow: true,

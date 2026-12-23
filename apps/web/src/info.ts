@@ -99,15 +99,16 @@ function routeLabel(route: Route): string {
 }
 
 /** What clicking a figure takes you to on the map. */
-export type StatTarget = "latest" | "peak" | "station" | "line";
+export type StatTarget = "latest" | "late" | "peak" | "station" | "line" | "replay" | "network" | "longest";
 
-function row(label: string, value: string, sub: string, target?: StatTarget): string {
-  const body = `<span class="stat__label">${label}</span>
+/** A figure as a button; `hint` says what clicking it does. */
+function row(target: StatTarget, label: string, value: string, sub: string, hint: string): string {
+  return `<li data-key="${target}"><button class="stat" type="button" data-target="${target}" title="${hint}">
+      <span class="stat__label">${label}</span>
       <span class="stat__value">${value}</span>
-      <span class="stat__sub">${sub}</span>`;
-  return `<li data-key="${label}">${target
-    ? `<button class="stat stat--link" type="button" data-target="${target}">${body}</button>`
-    : `<div class="stat">${body}</div>`}</li>`;
+      <svg class="stat__go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6" /></svg>
+      <span class="stat__sub">${sub}</span>
+    </button></li>`;
 }
 
 const number = (n: number) => n.toLocaleString("sv-SE");
@@ -126,22 +127,23 @@ export function statsHtml(stats: DailyStats, routes: Route[], rt: Delays | null)
   const rows: string[] = [];
   if (rt?.latest && rt.latest.delay >= 60) {
     rows.push(row(
+      "latest",
       "Mest försenad nu",
       `+${Math.round(rt.latest.delay / 60)} min`,
       escapeHtml(`${routeLabel(routes[rt.latest.route]!)} mot ${rt.latest.headsign}`),
-      "latest",
+      "Följ fordonet",
     ));
   }
   if (rt?.onTimeShare != null) {
-    rows.push(row("I tid just nu", `${Math.round(rt.onTimeShare * 100)} %`, "inom 3 minuter från tidtabellen"));
+    rows.push(row("late", "I tid just nu", `${Math.round(rt.onTimeShare * 100)} %`, "inom 3 minuter från tidtabellen", "Ringa in de sena fordonen"));
   }
   rows.push(
-    row("Rusningstopp", formatHm(stats.peak.time), `${number(stats.peak.vehicles)} fordon samtidigt`, "peak"),
-    row("Mest trafikerad", escapeHtml(stats.busiestStation.name), `${number(stats.busiestStation.vehicles)} fordon idag`, "station"),
-    row("Flitigaste linjen", escapeHtml(routeLabel(busiestLine)), `${number(stats.busiestLine.trips)} turer`, "line"),
-    row("Turer idag", number(stats.trips), "enligt tidtabell"),
-    row("Körd sträcka", `${number(stats.distanceKm)} km`, `${laps} varv runt jorden`),
-    row("Längsta turen", duration, escapeHtml(`${routeLabel(longestRoute)}, ${longest.from} → ${longest.headsign}`)),
+    row("peak", "Rusningstopp", formatHm(stats.peak.time), `${number(stats.peak.vehicles)} fordon samtidigt`, "Gå till den tiden"),
+    row("station", "Mest trafikerad", escapeHtml(stats.busiestStation.name), `${number(stats.busiestStation.vehicles)} fordon idag`, "Gå till hållplatsen"),
+    row("line", "Flitigaste linjen", escapeHtml(routeLabel(busiestLine)), `${number(stats.busiestLine.trips)} turer`, "Följ ett fordon på linjen"),
+    row("replay", "Turer idag", number(stats.trips), "enligt tidtabell", "Spela upp dygnet"),
+    row("network", "Körd sträcka", `${number(stats.distanceKm)} km`, `${laps} varv runt jorden`, "Visa hela nätet"),
+    row("longest", "Längsta turen", duration, escapeHtml(`${routeLabel(longestRoute)}, ${longest.from} → ${longest.headsign}`), "Följ turen"),
   );
   return rows.join("");
 }
