@@ -477,9 +477,12 @@ export function addSign(signs: Faces, at: Place, half: number, way: "along" | "a
 /** The bridge starts this far from the station, is steel to the other shore, and then of concrete. */
 const WATER_FROM = 122;
 const STEEL_TO = 330;
-/** The mouths are open this high over the rails. */
-const MOUTH_M = 8.2;
-const ROOFED_M = 42;
+/**
+ * The mouths: how high over the rails they are open, how thick the roof is and how far in it can be seen.
+ * The southern one is under Södermalmstorg, whose paving lies on its roof (SQUARE in quays.ts, MOUTH in scripts/slussen.py).
+ */
+const NORTH_MOUTH = { open: 8.2, roof: 1.5, length: 42 };
+const SOUTH_MOUTH = { open: 5, roof: 1.1, length: 15 };
 
 function buildCrossing(): Built {
   const { track: steps, heights, lanes, from } = crossing!;
@@ -534,8 +537,8 @@ function buildCrossing(): Built {
     }
   }
   coveredRoad(body, place, (s) => sides(s)[1]);
-  mouth(parts, place, from, -1, sides(from), down(from));
-  mouth(parts, place, last, 1, sides(last), down(last));
+  mouth(parts, place, from, -1, sides(from), down(from), NORTH_MOUTH);
+  mouth(parts, place, last, 1, sides(last), down(last), SOUTH_MOUTH);
   return { position: [origin[0], origin[1], base], bed: bed.mesh(), body: body.mesh(), glow: parts.glow.mesh(), signs: parts.signs.mesh() };
 }
 
@@ -570,29 +573,29 @@ function coveredRoad(faces: Faces, place: Place, station: (s: number) => number)
 }
 
 /** Where the four tracks go in under a roof. `into` is the way in along the track. */
-function mouth({ body }: Parts, place: Place, s: number, into: 1 | -1, [l, r]: [number, number], foot: number): void {
+function mouth({ body }: Parts, place: Place, s: number, into: 1 | -1, [l, r]: [number, number], foot: number, { open, roof, length }: typeof NORTH_MOUTH): void {
   const at: Place = (inward, right, up) => {
     // The track's direction at the mouth, straight on.
     const [a, b] = [place(s, right, up), place(s - into * 10, right, up)];
     return [a[0] + ((a[0] - b[0]) * inward) / 10, a[1] + ((a[1] - b[1]) * inward) / 10, a[2]];
   };
-  const [left, right, top] = [l - 1.6, r + 1.6, MOUTH_M + 1.5];
+  const [left, right, top] = [l - 1.6, r + 1.6, open + roof];
   const middle = (l + r) / 2;
   const quad = (points: [number, number, number][], color: RGB, lit = true) => body.quad(points.map((p) => at(...p)) as [Vec, Vec, Vec, Vec], color, lit);
-  quad([[0, left, MOUTH_M], [0, right, MOUTH_M], [0, right, top], [0, left, top]], shade(CONCRETE, 1.05));
-  for (const [a, b] of [[left, l], [middle - 0.45, middle + 0.45], [r, right]] as const) block(body, at, [0, 1.6], [a, b], [foot, MOUTH_M], CONCRETE);
+  quad([[0, left, open], [0, right, open], [0, right, top], [0, left, top]], shade(CONCRETE, 1.05));
+  for (const [a, b] of [[left, l], [middle - 0.45, middle + 0.45], [r, right]] as const) block(body, at, [0, 1.6], [a, b], [foot, open], CONCRETE);
   // The roof and walls get darker inside.
   for (let n = 0; n < 4; n++) {
     const [d, next, dim] = [n * 2.5, (n + 1) * 2.5, 0.5 - n * 0.14];
-    quad([[d, l, MOUTH_M], [next, l, MOUTH_M], [next, r, MOUTH_M], [d, r, MOUTH_M]], shade(CONCRETE, dim), false);
+    quad([[d, l, open], [next, l, open], [next, r, open], [d, r, open]], shade(CONCRETE, dim), false);
     quad([[d, l, -0.14], [next, l, -0.14], [next, r, -0.14], [d, r, -0.14]], shade(BALLAST, dim + 0.15), false);
-    for (const side of [l, r]) quad([[d, side, -0.2], [next, side, -0.2], [next, side, MOUTH_M], [d, side, MOUTH_M]], shade(CONCRETE, dim), false);
+    for (const side of [l, r]) quad([[d, side, -0.2], [next, side, -0.2], [next, side, open], [d, side, open]], shade(CONCRETE, dim), false);
   }
-  quad([[10, l, -0.2], [10, r, -0.2], [10, r, MOUTH_M], [10, l, MOUTH_M]], DARK, false);
-  quad([[0, left, top], [ROOFED_M, left, top], [ROOFED_M, right, top], [0, right, top]], shade(CONCRETE, 0.95));
-  for (const side of [left, right]) quad([[0, side, foot], [ROOFED_M, side, foot], [ROOFED_M, side, top], [0, side, top]], shade(CONCRETE, 0.9));
-  quad([[ROOFED_M, left, foot], [ROOFED_M, right, foot], [ROOFED_M, right, top], [ROOFED_M, left, top]], shade(CONCRETE, 0.9));
-  for (const side of [left + 0.2, right - 0.2]) quad([[0, side, top], [ROOFED_M, side, top], [ROOFED_M, side, top + 1], [0, side, top + 1]], STEEL);
+  quad([[10, l, -0.2], [10, r, -0.2], [10, r, open], [10, l, open]], DARK, false);
+  quad([[0, left, top], [length, left, top], [length, right, top], [0, right, top]], shade(CONCRETE, 0.95));
+  for (const side of [left, right]) quad([[0, side, foot], [length, side, foot], [length, side, top], [0, side, top]], shade(CONCRETE, 0.9));
+  quad([[length, left, foot], [length, right, foot], [length, right, top], [length, left, top]], shade(CONCRETE, 0.9));
+  for (const side of [left + 0.2, right - 0.2]) quad([[0, side, top], [length, side, top], [length, side, top + 1], [0, side, top + 1]], STEEL);
 }
 
 // --- Signs ---------------------------------------------------------------------

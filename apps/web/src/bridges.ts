@@ -1,10 +1,10 @@
 // The region's bridges, from OpenStreetMap, with the height of their decks. The
 // elevation model only has the ground and water below them, so traffic would dive.
-// The heights are worked out from the ground at both ends; the highest bridges
-// have their real clearance.
+// The heights are worked out from the ground at both ends (scripts/bridges.py in the
+// middle of the city); the highest bridges have their real clearance.
 import { SolidPolygonLayer } from "@deck.gl/layers";
 import type { Mode } from "./api";
-import { groundLift, groundScale, heightAt } from "./ground";
+import { groundLift, groundRise, liftAbove, groundScale, heightAt } from "./ground";
 import type { Light } from "./daylight";
 import { DEEP, isDeep } from "./tunnels";
 
@@ -19,19 +19,20 @@ interface Stretch {
   track: Track;
   /** How close a line has to be to be moved onto it, in meters. */
   reach: number;
+  /** Buses this close to its middle, in meters, stay in their lane. */
+  inLane: number;
 }
 
-/** What a bridge carries: a road, or one kind of track. */
-enum Track { Road, Rail, Metro, Tram }
+/** What a bridge carries: a road, one kind of track, or people. */
+enum Track { Road, Rail, Metro, Tram, Walk, Gold }
 const TRACK_OF: Record<Exclude<Traffic, "ferry">, Track> = {
   bus: Track.Road, rail: Track.Rail, regional: Track.Rail, metro: Track.Metro, tram: Track.Tram,
 };
 
-type Part = "deck" | "side" | "pillar";
+type Part = "deck" | "track" | "walk" | "side" | "gold" | "pillar";
 interface Face {
   polygon: [number, number, number][];
   part: Part;
-  rail: boolean;
 }
 
 const M_LAT = 111_320;
@@ -40,6 +41,8 @@ const M_LON = 56_800;
 const SNAP_M = 14;
 /** Buses have been laid in their lane on the street, and the metro on its track, so on a deck they stay there. */
 const IN_LANE_M = 6;
+/** A road is drawn this much above the wider deck it lies on. */
+const LIFT_ROADS = liftAbove(0.1);
 /** Lidingöbanan is drawn well beside its new bridge, so trams reach further for the longest ones. */
 const SNAP_LONG_M = 65;
 const LONG_M = 500;
@@ -47,6 +50,7 @@ const LONG_M = 500;
 const STEP_M = 20;
 /** Bridges are closed boxes of this thickness, with a parapet. */
 const THICK_M = 1.6;
+const STEP_UP_M = 0.5;
 const PARAPET_M = 0.9;
 const PILLAR_EVERY_M = 60;
 /** The map's own drawing of a bridge ends this much inside the deck, so roads meeting it aren't taken for it. */
@@ -57,8 +61,21 @@ const CELL_LAT = 0.0004;
 const cellOf = (column: number, row: number) => column * 1e6 + row;
 const cells = new Map<number, Stretch[]>();
 const faces: Face[] = [];
+/** Roads that lie on a wider deck. */
+const strips: Face[] = [];
+/** Guldbron: so wide that it would lean if its corners were lifted to the ground each on its own. */
+const golden: Face[] = [];
 /** The decks from above, for leaving out the map's own flat bridges below them. */
 export const footprints: Point[][][] = [];
+/** What the ground has to stay below, as lon, lat, height and half the width in meters. */
+const under: number[] = [];
+const UNDER_EVERY_M = 4;
+/** The ground meets a deck at its ends, and is this much lower from some meters in. */
+const UNDER_END_M = 0.25;
+const UNDER_M = 1.2;
+const UNDER_FROM_M = 12;
+/** Where the ground is to stay below the bridges. */
+export const underBridges = (): readonly number[] => under;
 
 export async function loadBridges(): Promise<void> {
   if (faces.length) return;
@@ -68,10 +85,28 @@ export async function loadBridges(): Promise<void> {
     for (let i = 0; i < flat.length; i += 3) points.push([flat[i]!, flat[i + 1]!, flat[i + 2]!]);
     const length = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
     const reach = track === Track.Tram && length > LONG_M ? SNAP_LONG_M : SNAP_M;
-    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach }));
+    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width!) / 2) }));
+    if (track === Track.Road || track! >= Track.Walk) clearUnder(points, Math.abs(width!) / 2);
     // Those at Gamla stan are drawn with the station (stations.ts).
-    if (width) build(points, width, track !== Track.Road);
+    if (width) build(points, width, track === Track.Road ? "deck" : track! >= Track.Walk ? "walk" : "track", track === Track.Gold ? "gold" : "side");
   }
+}
+
+function clearUnder(points: [number, number, number][], half: number): void {
+  const lengths = points.slice(1).map((b, i) => Math.hypot((b[0] - points[i]![0]) * M_LON, (b[1] - points[i]![1]) * M_LAT));
+  const whole = lengths.reduce((sum, l) => sum + l, 0);
+  let before = 0;
+  lengths.forEach((length, i) => {
+    const [a, b] = [points[i]!, points[i + 1]!];
+    const pieces = Math.max(1, Math.ceil(length / UNDER_EVERY_M));
+    for (let n = 0; n <= pieces; n++) {
+      const f = n / pieces;
+      const away = Math.min(before + length * f, whole - before - length * f);
+      const down = UNDER_END_M + (UNDER_M - UNDER_END_M) * Math.min(1, away / UNDER_FROM_M);
+      under.push(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f - down, half);
+    }
+    before += length;
+  });
 }
 
 function index(stretch: Stretch): void {
@@ -109,25 +144,39 @@ function shorten(points: [number, number, number][]): [number, number, number][]
   return [start, ...points.slice(i + 1)].reverse();
 }
 
-/** The deck's surface, sides, underside and pillars. */
-function build(points: [number, number, number][], width: number, rail: boolean): void {
-  const half = width / 2;
+/** The deck's surface, sides, underside and pillars. One with a negative width lies on another deck: only its surface shows. */
+function build(points: [number, number, number][], width: number, surface: Part, sides: Part): void {
+  const half = Math.abs(width) / 2;
   const edges = edgesOf(points, half);
   const inner = edgesOf(shorten(shorten(points)), half);
   if (inner.length > 1) {
     const ring = [...inner.map((e) => e.right), ...inner.map((e) => e.left).reverse()];
     footprints.push([[...ring, ring[0]!]]);
   }
-  const face = (part: Part, ...polygon: [number, number, number][]) => faces.push({ polygon, part, rail });
+  const face = (part: Part, ...polygon: [number, number, number][]) => (sides === "gold" ? golden : faces).push({ polygon, part });
   const wall = (part: Part, a: Point, b: Point, topA: number, topB: number, lowA: number, lowB: number) =>
     face(part, [...a, topA], [...b, topB], [...b, lowB], [...a, lowA]);
-  let sincePillar = PILLAR_EVERY_M / 2;
+  if (width < 0) {
+    edges.slice(1).forEach((b, i) => {
+      const a = edges[i]!;
+      strips.push({ part: surface, polygon: [[...a.left, a.z], [...b.left, b.z], [...b.right, b.z], [...a.right, a.z]] });
+    });
+    return;
+  }
+  // The ends are closed, or one would look in under the deck from the street. A low step up to them has the deck's own color.
+  for (const { left, right, z } of [edges[0]!, edges.at(-1)!]) {
+    wall(surface, left, right, z, z, z - STEP_UP_M, z - STEP_UP_M);
+    wall("pillar", left, right, z - STEP_UP_M, z - STEP_UP_M, z - THICK_M, z - THICK_M);
+  }
+  // Not under a footbridge that needs none.
+  const span = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
+  let sincePillar = surface === "walk" && span < PILLAR_EVERY_M ? Infinity : PILLAR_EVERY_M / 2;
   for (let i = 1; i < edges.length; i++) {
     const [a, b] = [edges[i - 1]!, edges[i]!];
-    face("deck", [...a.left, a.z], [...b.left, b.z], [...b.right, b.z], [...a.right, a.z]);
+    face(surface, [...a.left, a.z], [...b.left, b.z], [...b.right, b.z], [...a.right, a.z]);
     face("pillar", [...a.left, a.z - THICK_M], [...b.left, b.z - THICK_M], [...b.right, b.z - THICK_M], [...a.right, a.z - THICK_M]);
     for (const side of ["left", "right"] as const) {
-      wall("side", a[side], b[side], a.z + PARAPET_M, b.z + PARAPET_M, a.z - THICK_M, b.z - THICK_M);
+      wall(sides, a[side], b[side], a.z + PARAPET_M, b.z + PARAPET_M, a.z - THICK_M, b.z - THICK_M);
     }
     const [p, q] = [points[i - 1]!, points[i]!];
     const [east, north] = [(q[0] - p[0]) * M_LON, (q[1] - p[1]) * M_LAT];
@@ -151,6 +200,7 @@ interface Found {
   point: [number, number, number];
   away: number;
   own: boolean;
+  inLane: number;
 }
 
 /** The nearest bridge for a kind of traffic within some meters of a point. */
@@ -158,10 +208,10 @@ function nearest([lon, lat]: Readonly<PathPoint>, kind: Traffic, reach: number, 
   if (kind === "ferry") return null;
   const own = TRACK_OF[kind];
   let best: Found | null = null;
-  for (const { a, b, track, reach: snap } of cells.get(cellOf(Math.floor(lon / CELL_LON), Math.floor(lat / CELL_LAT))) ?? []) {
+  for (const { a, b, track, reach: snap, inLane } of cells.get(cellOf(Math.floor(lon / CELL_LON), Math.floor(lat / CELL_LAT))) ?? []) {
     // Tracks of different kinds share bridges here and there, but a line's own kind
     // comes first: others can be a level up or down. Roads and tracks don't mix.
-    if ((track === Track.Road) !== (own === Track.Road) || (best?.own && track !== own)) continue;
+    if (track >= Track.Walk || (track === Track.Road) !== (own === Track.Road) || (best?.own && track !== own)) continue;
     const [dx, dy] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
     const [px, py] = [(lon - a[0]) * M_LON, (lat - a[1]) * M_LAT];
     const length = Math.hypot(dx, dy);
@@ -172,7 +222,7 @@ function nearest([lon, lat]: Readonly<PathPoint>, kind: Traffic, reach: number, 
     const s = Math.min(1, Math.max(0, share));
     const away = Math.hypot(px - dx * s, py - dy * s);
     if (away > (heading && track === own ? snap : reach) || (best && best.own === (track === own) && away >= best.away)) continue;
-    best = { point: [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s], away, own: track === own };
+    best = { point: [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s], away, own: track === own, inLane };
   }
   return best;
 }
@@ -183,7 +233,9 @@ export function surfaceAt(point: PathPoint, kind?: Traffic): number {
   const ground = heightAt([point[0], point[1]]);
   // SL's lines have been laid on the bridges; GPS can be some meters off.
   const deck = kind && onDeck(point, kind)[2];
-  return deck === undefined ? ground : Math.max(ground, deck * groundScale());
+  if (deck === undefined) return ground;
+  // The metro's bed goes in under higher ground at a tunnel's mouth.
+  return kind === "metro" ? deck * groundScale() : Math.max(ground, deck * groundScale());
 }
 
 /** A position with the height of the bridge it's on, for deck.gl's layers. */
@@ -209,17 +261,18 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
   const heading: Point = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
   const steps = Math.max(1, Math.ceil(Math.hypot(...heading) / STEP_M));
   const at = (n: number): Point => [a[0] + ((b[0] - a[0]) * n) / steps, a[1] + ((b[1] - a[1]) * n) / steps];
-  const deckAt = (n: number) => (n <= steps ? nearest(at(n), kind, SNAP_M, heading)?.point : undefined);
+  const deckAt = (n: number) => (n <= steps ? nearest(at(n), kind, SNAP_M, heading) : undefined);
   const out: Laid[] = [];
-  let [before, here]: (PathPoint | undefined)[] = [undefined, deckAt(1)];
+  let [before, here]: (Found | null | undefined)[] = [undefined, deckAt(1)];
   for (let n = 1; n <= steps; n++) {
     const next = deckAt(n + 1);
     // The last point before a bridge and the first after it too, so the line only climbs there.
     if (here || before || next || n === steps) {
       const point = at(n);
-      const inLane = here && (kind === "bus" || kind === "metro") && Math.hypot((here[0] - point[0]) * M_LON, (here[1] - point[1]) * M_LAT) < IN_LANE_M;
-      if (inLane) out.push({ share: n / steps, point: [...point, here![2]!] });
-      else out.push({ share: n / steps, point: here ?? point, shift: here && [here[0] - point[0], here[1] - point[1]] });
+      const deck = here?.point;
+      const inLane = here && (kind === "bus" || kind === "metro") && here.away < here.inLane;
+      if (deck && inLane) out.push({ share: n / steps, point: [...point, deck[2]] });
+      else out.push({ share: n / steps, point: deck ?? point, shift: deck && [deck[0] - point[0], deck[1] - point[1]] });
     }
     [before, here] = [here, next];
   }
@@ -228,25 +281,29 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
 
 type RGB = [number, number, number];
 /** Road decks have the color the map's streets get in each light. */
-const COLORS: Record<Light, Record<Part | "track", RGB>> = {
-  day: { deck: [163, 161, 164], track: [222, 224, 228], side: [205, 208, 213], pillar: [188, 192, 198] },
-  night: { deck: [83, 84, 93], track: [42, 45, 55], side: [66, 70, 84], pillar: [34, 36, 45] },
-  dawn: { deck: [142, 136, 137], track: [208, 194, 184], side: [192, 180, 172], pillar: [174, 161, 153] },
-  dusk: { deck: [96, 93, 101], track: [58, 57, 69], side: [84, 81, 97], pillar: [48, 47, 60] },
+const COLORS: Record<Light, Record<Part, RGB>> = {
+  day: { deck: [163, 161, 164], track: [222, 224, 228], walk: [202, 200, 194], gold: [206, 172, 98], side: [205, 208, 213], pillar: [188, 192, 198] },
+  night: { deck: [83, 84, 93], track: [42, 45, 55], walk: [36, 39, 54], gold: [92, 78, 54], side: [66, 70, 84], pillar: [34, 36, 45] },
+  dawn: { deck: [142, 136, 137], track: [208, 194, 184], walk: [204, 184, 161], gold: [204, 163, 92], side: [192, 180, 172], pillar: [174, 161, 153] },
+  dusk: { deck: [96, 93, 101], track: [58, 57, 69], walk: [63, 57, 69], gold: [122, 100, 68], side: [84, 81, 97], pillar: [48, 47, 60] },
 };
 
 /** The bridges in 3D, under the lines and vehicles on them. */
-export function bridgeLayer(light: Light, shown: boolean, beforeId: string) {
-  return new SolidPolygonLayer<Face>({
-    id: "bridges",
-    ...{ slot: "middle", beforeId, extensions: groundLift },
-    data: faces,
+export function bridgeLayers(light: Light, shown: boolean, beforeId: string) {
+  const layers = [
+    { id: "bridges", data: faces, extensions: groundLift },
+    { id: "bridges-golden", data: golden, extensions: groundRise },
+    { id: "bridge-roads", data: strips, extensions: LIFT_ROADS },
+  ];
+  return layers.map((layer) => new SolidPolygonLayer<Face>({
+    ...layer,
+    ...{ slot: "middle", beforeId },
     visible: shown && groundScale() > 0,
     getPolygon: (d) => d.polygon,
-    getFillColor: (d) => COLORS[light][d.part === "deck" && d.rail ? "track" : d.part],
+    getFillColor: (d) => COLORS[light][d.part],
     _full3d: true,
     parameters: { cullMode: "none" },
     material: false,
     updateTriggers: { getFillColor: light },
-  });
+  }));
 }

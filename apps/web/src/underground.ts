@@ -534,7 +534,7 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside, onT
       const { away, shared } = track.mouths
         .map((mouth) => ({ away: Math.abs(mouth.s - along), shared: mouth.shared }))
         .reduce((a, b) => (b.away < a.away ? b : a));
-      if (isDeepAt(track, along)) return away > PORTAL_LENGTH_M - 8 ? "gone" : shared ? car : put(track, car, along, 1);
+      if (isDeepAt(track, along)) return away > PORTAL_LENGTH_M - 8 ? "gone" : shared ? { ...car, height: levelAt(track, along), pitch: 0 } : put(track, car, along, 1);
       if (shared) return car;
       const nearMouth = 1 - smooth((away - 30) / (DESCENT_M - 30));
       if (onTracks) return put(track, car, along, nearMouth);

@@ -168,7 +168,8 @@ export function placeCars(travel: Travel, t: number, { cars: train, scale }: Bui
     const position: Point = [(front[0] + rear[0]) / 2, (front[1] + rear[1]) / 2];
     // On a street that slopes sideways, clear of the higher side.
     const [sideEast, sideNorth] = [(north / (length * scale)) * 1.8, (-east / (length * scale)) * 1.8];
-    const sides = [position, move(position, sideEast, sideNorth), move(position, -sideEast, -sideNorth)].map(heightAt);
+    // The metro has its own bed, and beside it at a tunnel's mouth is the ground above.
+    const sides = kind === "metro" ? [] : [position, move(position, sideEast, sideNorth), move(position, -sideEast, -sideNorth)].map(heightAt);
     return {
       model,
       position,

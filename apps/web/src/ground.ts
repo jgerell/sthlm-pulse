@@ -23,7 +23,7 @@ const FULL_FROM = 12.8;
 
 const TILES = 2 ** GROUND_ZOOM;
 /** Tiles kept around the middle of the map, on each side of a square. */
-const SIDE = 6;
+const SIDE = 8;
 const SIZE = SIDE * GROUND_TILE_SIZE;
 /** From this zoom level the middle of the square will do to begin with, as many tiles on each side. */
 const MIDDLE_FROM_ZOOM = 14;
@@ -69,13 +69,13 @@ function askFor(z: number, x: number, y: number): Promise<Float32Array> {
 
 let streetsGiven = false;
 /**
- * Tells which streets to lay level, and a line (lon, lat, height) the ground has to
- * stay below; until then there is no ground. The first day's will do.
+ * Tells which streets to lay level, a line (lon, lat, height) the ground is cut down to, and
+ * the bridges (lon, lat, height, half the width) it has to stay below; until then there is no ground. The first day's will do.
  */
-export function layStreets(streets: Float32Array[], cut: Float32Array): void {
+export function layStreets(streets: Float32Array[], cut: Float32Array, under: Float32Array): void {
   if (streetsGiven) return;
   streetsGiven = true;
-  worker.postMessage({ streets, cut, zoom: GROUND_ZOOM } satisfies GroundRequest, streets.map((street) => street.buffer));
+  worker.postMessage({ streets, cut, under } satisfies GroundRequest, streets.map((street) => street.buffer));
 }
 
 async function loadTile(key: string, x: number, y: number): Promise<void> {
@@ -175,6 +175,7 @@ interface LiftProps {
   heights?: Texture;
   corner?: [number, number];
   raised?: number;
+  above?: number;
 }
 
 const liftModule = {
@@ -184,6 +185,7 @@ const liftModule = {
 layout(std140) uniform groundUniforms {
   vec2 corner;
   float raised;
+  float above;
 } ground;
 uniform highp sampler2D ground_heights;
 
@@ -202,13 +204,13 @@ float ground_heightAt(vec2 lonLat) {
   inject: {
     // A point's own height is a bridge's, above the sea, and counts where it's above the ground.
     "vs:DECKGL_FILTER_GL_POSITION": `
-  float up = max(ground_heightAt(geometry.worldPosition.xy), geometry.worldPosition.z) * ground.raised - geometry.worldPosition.z;
+  float up = max(ground_heightAt(geometry.worldPosition.xy), geometry.worldPosition.z) * ground.raised + ground.above - geometry.worldPosition.z;
   position += project.viewProjectionMatrix * vec4(0.0, 0.0, project_size(up), 0.0);
 `,
   },
-  getUniforms: ({ heights, corner = [0, 0], raised = 0 }: LiftProps = {}) =>
-    (heights ? { ground_heights: heights, corner, raised } : {}),
-  uniformTypes: { corner: "vec2<f32>", raised: "f32" },
+  getUniforms: ({ heights, corner = [0, 0], raised = 0, above = 0 }: LiftProps = {}) =>
+    (heights ? { ground_heights: heights, corner, raised, above } : {}),
+  uniformTypes: { corner: "vec2<f32>", raised: "f32", above: "f32" },
 } as const;
 
 let texture: { device: Device; version: number; heights: Texture } | null = null;
@@ -226,19 +228,53 @@ function heightTexture(device: Device): Texture {
   return uploaded;
 }
 
-/** Lifts a deck.gl layer's points to the ground. */
-class GroundLift extends LayerExtension {
+/** Lifts a deck.gl layer's points to the ground, or some meters above it. */
+class GroundLift extends LayerExtension<{ above: number }> {
   static override extensionName = "GroundLift";
 
   override getShaders() {
     return { modules: [liftModule] };
   }
 
-  override draw(this: Layer) {
+  override draw(this: Layer, _params: unknown, extension: this) {
     this.setShaderModuleProps({
-      ground: { heights: heightTexture(this.context.device), corner: [west, north], raised: loaded ? raised : 0 },
+      ground: { heights: heightTexture(this.context.device), corner: [west, north], raised: loaded ? raised : 0, above: extension.opts.above },
     });
   }
 }
 
-export const groundLift = [new GroundLift()];
+export const groundLift = [new GroundLift({ above: 0 })];
+/** For what lies on something else that groundLift lifts. */
+export const liftAbove = (meters: number) => [new GroundLift({ above: meters })];
+
+const riseModule = {
+  name: "rise",
+  dependencies: [project],
+  vs: `\
+layout(std140) uniform riseUniforms {
+  float raised;
+} rise;
+`,
+  inject: {
+    "vs:DECKGL_FILTER_GL_POSITION": `
+  position += project.viewProjectionMatrix * vec4(0.0, 0.0, project_size(geometry.worldPosition.z * (rise.raised - 1.0)), 0.0);
+`,
+  },
+  getUniforms: ({ raised = 0 }: LiftProps = {}) => ({ raised }),
+  uniformTypes: { raised: "f32" },
+} as const;
+
+/** For points that all have a height of their own, also below the ground: they only rise along with it. */
+class GroundRise extends LayerExtension {
+  static override extensionName = "GroundRise";
+
+  override getShaders() {
+    return { modules: [riseModule] };
+  }
+
+  override draw(this: Layer) {
+    this.setShaderModuleProps({ rise: { raised: loaded ? raised : 0 } });
+  }
+}
+
+export const groundRise = [new GroundRise()];

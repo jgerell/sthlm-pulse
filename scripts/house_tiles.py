@@ -38,6 +38,10 @@ SHAPES = {"gabled": "gabled", "hipped": "hipped", "half-hipped": "hipped", "mans
 BLOCKY = {"office", "commercial", "retail", "industrial", "warehouse", "hotel", "hospital", "parking", "garage", "garages", "supermarket", "school", "university", "sports_hall", "train_station", "transportation", "roof", "service"}
 SMALL = {"ship": 5, "boat": 4, "houseboat": 4, "garage": 3, "garages": 3, "shed": 3, "hut": 3, "carport": 3, "roof": 4, "kiosk": 3.5, "service": 4, "house": 6.5, "detached": 6.5, "terrace": 6.5, "semidetached_house": 6.5, "church": 15}
 
+# What OpenStreetMap doesn't say: Mälarterrassen at Slussen is two low glass houses with plants on the roof.
+GLASS_HOUSE = {"height": "4.6", "building:levels": "1", "building:colour": "#9db4c0", "roof:shape": "flat", "roof:material": "grass"}
+TOLD = {1391913204: GLASS_HOUSE, 1391913205: GLASS_HOUSE}
+
 # The register's words, for plaster; brick and wood have their own reds and browns.
 SPOKEN = {"Gul": ["#e8c67c", "#e3b968", "#ecd598"], "Röd": ["#c47a62", "#b96c56"], "Beige": ["#e4d3b0", "#dcc8a2", "#e9dcc0"], "Brun": ["#b08a6a", "#a37a5c", "#bd9a78"],
           "Vit": ["#f3f0e8", "#ece8de"], "Grå": ["#c3c1bc", "#b3b2af", "#cfccc4"], "Grön": ["#b5c0a0", "#a5b494", "#c3cbb0"], "Rosa": ["#e6bdaa", "#dfae9c"],
@@ -266,7 +270,7 @@ def main(directory, files):
     for name in files:
         for element in json.load(open(name))["elements"]:
             key = (element["type"], element["id"])
-            tags = element.get("tags", {})
+            tags = {**element.get("tags", {}), **TOLD.get(element["id"], {})}
             if key in seen or tags.get("location") == "underground" or (number(tags.get("layer")) is not None and tags["layer"].startswith("-")): continue
             seen.add(key)
             for shape in polygons_of(element): houses.append((element["id"], tags, shape))

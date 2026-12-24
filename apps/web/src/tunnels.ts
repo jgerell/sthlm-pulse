@@ -29,6 +29,13 @@ export const isDeep = (point: Readonly<PathPoint>): boolean => point.length === 
  * slantwise past it. Buses go into the rock and come out of it at these longitudes.
  */
 const TERMINAL = { west: 18.0732, east: 18.0763, south: 59.3189, slant: 0.102, north: 59.31965, mouthIn: 18.08053, mouthOut: 18.07902 };
+/** The ground outside its mouths. */
+export const TERMINAL_FLOOR = 3.3;
+/** The way in and the way out, from the mouth to a place well inside the rock. */
+export const TERMINAL_WAYS: [mouth: Point, inside: Point][] = [
+  [[TERMINAL.mouthIn, 59.318336], [18.078932, 59.318534]],
+  [[TERMINAL.mouthOut, 59.318722], [18.077787, 59.318929]],
+];
 /** How high above the sea the buses are in there. */
 export const TERMINAL_UP = 4;
 export const inTerminal = ([lon, lat]: readonly number[]): boolean =>

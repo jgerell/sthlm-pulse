@@ -6,8 +6,9 @@ import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { TripsLayer } from "@deck.gl/geo-layers";
 import { AttributionControl, Map as MapboxMap, setAccessToken, type SourceSpecification } from "mapbox-gl/esm";
 import { basemapConfig, buildCity, clearStations, clearTrack, HOUSES_LAYER, raiseHouses, setCityLight, showFlatBridges, STYLE } from "./city";
-import { bridgeLayer, layOnBridges, loadBridges, onDeck, surfaceAt, type PathPoint } from "./bridges";
+import { bridgeLayers, layOnBridges, loadBridges, onDeck, surfaceAt, underBridges, type PathPoint } from "./bridges";
 import { densify, groundLift, groundScale, hasGround, GROUND_CHANNEL, GROUND_PROVIDER, GROUND_TILE_SIZE, layStreets, updateGround } from "./ground";
+import { loadQuays, quayLayers, underTerminal } from "./quays";
 import { isDeep, isUnderground, loadTunnels } from "./tunnels";
 import { loadStations, openTracks, stationGround, stationLayers } from "./stations";
 import { BUS_STOPS_FROM_ZOOM, busStopLayers, setBusStops, type BusStop } from "./busStops";
@@ -529,7 +530,7 @@ function useNetwork(network: Network): void {
   // The ground is level under everything that runs on it.
   const onLand = network.shapes.filter((s) => network.routes[s.route]!.mode !== "ferry");
   const { tracks: stationTracks, cut } = stationGround();
-  layStreets([...onLand.flatMap(onGround), ...stationTracks], cut);
+  layStreets([...onLand.flatMap(onGround), ...stationTracks], cut, Float32Array.from([...underBridges(), ...underTerminal()]));
   state.network = network;
   state.lines = buildLines(network);
   stationDots = network.stations.map((s, id) => ({
@@ -935,7 +936,8 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const boundDots = bound ? dots.filter((d) => bound.has(d.id)) : [];
   const metro = ride?.below ? null : metroStations(zoom);
   return [
-    bridgeLayer(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
+    ...quayLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
+    ...bridgeLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
     ...(metro?.under ?? []),
     // Under SL's lines, which share some of the same tracks.
     new PathLayer<PathPoint[]>({
@@ -2858,7 +2860,7 @@ const NETWORK_RETRY_MS = 5000;
 async function fetchNetworkPatiently(): Promise<Network> {
   for (;;) {
     try {
-      return (await Promise.all([fetchNetwork(), loadBridges(), loadTunnels(), loadStations()]))[0];
+      return (await Promise.all([fetchNetwork(), loadBridges(), loadTunnels(), loadStations(), loadQuays()]))[0];
     } catch (err) {
       console.error(err);
       els.loading.querySelector("span")!.textContent = "Servern hämtar dagens tidtabell, det kan ta en minut…";
@@ -3046,6 +3048,8 @@ async function main(): Promise<void> {
   ]);
   // Not the style's globe, whose curve our layers would follow differently from the map.
   loadedMap.setProjection("mercator");
+  // Standard draws without perspective from straight above, where our models would end up under the ground.
+  loadedMap.setCamera({ "camera-projection": "perspective" });
   buildCity(loadedMap, state.showGround);
   clearStations(loadedMap, openTracks());
   addDarkness(loadedMap);

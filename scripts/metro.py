@@ -33,10 +33,11 @@ REACH = 180
 UNMAPPED = {"Masmo", "Rågsved"}
 # The open stretch at Gamla stan, in meters from the middle of its platforms toward
 # Slussen, with the height of the rails above the sea. The mouths are at both ends.
-OPEN = [(-140, 1.6), (-105, 2.4), (105, 2.4), (250, 6.2), (400, 7.4)]
+OPEN = [(-140, 1.6), (-105, 2.4), (105, 2.4), (250, 6.2), (350, 7.1)]
 NORTH_MOUTH = -140
 UNDER_NORRSTROM = -11
 AT_SLUSSEN = 8
+TO_SLUSSEN = 170
 # Tunnels start this far in from the mouths, as they're wider than their tracks.
 INSIDE = 28
 
@@ -451,8 +452,8 @@ for line in tunnels["metro"]:
         # The track has to get from the mouths' height to the tunnel's own.
         if away < 40 and NORTH_MOUTH - 260 < d < NORTH_MOUTH:
             up = OPEN[0][1] + (UNDER_NORRSTROM - OPEN[0][1]) * (NORTH_MOUTH - d) / 260
-        elif away < 40 and SOUTH_MOUTH < d < SOUTH_MOUTH + 60:
-            up = OPEN[-1][1] + (AT_SLUSSEN - OPEN[-1][1]) * (d - SOUTH_MOUTH) / 60
+        elif away < 40 and SOUTH_MOUTH < d < SOUTH_MOUTH + TO_SLUSSEN:
+            up = OPEN[-1][1] + (AT_SLUSSEN - OPEN[-1][1]) * (d - SOUTH_MOUTH) / TO_SLUSSEN
         if away < 40 and NORTH_MOUTH - INSIDE < d < SOUTH_MOUTH + INSIDE:
             if len(run) > 1:
                 kept.append(run)

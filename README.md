@@ -163,7 +163,7 @@ Browsers never talk to Trafiklab directly.
 
 Timetable and realtime data from SL via [Trafiklab](https://www.trafiklab.se).
 Train positions and ferry departures from [Trafikverket](https://data.trafikverket.se);
-streets, ferry routes, railway lines and metro tracks from OpenStreetMap; ship positions from
+streets, shorelines, ferry routes, railway lines and metro tracks from OpenStreetMap; ship positions from
 [AISStream](https://aisstream.io).
 Elevation: Lantmäteriet (CC0) by way of [Mapterhorn](https://mapterhorn.com).
 Building years, colors and roofs: [Bebyggelseregistret](https://www.raa.se), Riksantikvarieämbetet (CC0).

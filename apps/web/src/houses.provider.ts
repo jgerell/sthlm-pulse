@@ -141,18 +141,20 @@ function readReady(data: ArrayBuffer): House[] {
   return [...houses.values()];
 }
 
-/** Stands the houses on the ground, which ground.ts has a height of every 10 m. */
+/** Stands the houses on the ground, which ground.ts has a height of every 5 m. */
 async function raise(houses: House[], ground: string, x: number, y: number): Promise<House[]> {
   const share = 2 ** (Z - GROUND_ZOOM);
   const [tileX, tileY] = [Math.floor(x / share), Math.floor(y / share)];
   const heights = await askGround(ground, GROUND_ZOOM, tileX, tileY);
   const size = Math.sqrt(heights.length);
+  // Houses reach a little outside their tile.
+  const inside = (at: number) => Math.min(Math.max(at, 0), size - 1.01);
   const level = new Map<number, number>();
   // A chimney comes after its house and stands as high as that does.
   return houses.map((house) => {
     const roof = house.on !== undefined && level.get(house.on);
     if (roof) return { ...house, base: roof + house.base, height: roof + house.height };
-    const under = house.ring.map(([u, v]) => sample(heights, size, ((x + u / EXTENT) / share - tileX) * size, ((y + v / EXTENT) / share - tileY) * size));
+    const under = house.ring.map(([u, v]) => sample(heights, size, inside(((x + u / EXTENT) / share - tileX) * size), inside(((y + v / EXTENT) / share - tileY) * size)));
     const lowest = Math.min(...under);
     const middle = under.reduce((sum, up) => sum + up, 0) / under.length;
     level.set(house.id, middle);

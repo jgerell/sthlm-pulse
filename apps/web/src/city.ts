@@ -1,5 +1,6 @@
 // The city the traffic runs through: Mapbox Standard in colors of our own, with houses that
 // have windows and roofs, landmarks and pavements. One style does for every light.
+import coverUrl from "./data/cover.json?url";
 import { addTileProvider, type LayerSpecification, type Map as MapboxMap, type SourceSpecification } from "mapbox-gl/esm";
 // Mapbox loads what draws houses on demand, and drops the house tiles that arrive before it.
 import "mapbox-gl/dist/esm/hd.shared.js";
@@ -49,13 +50,15 @@ const LANDMARKS: Record<string, [wall: string, roof: string]> = {
 
 /** From far off the land is pale, so the lines stand out; the yards turn green up close. */
 const GROUND: Colors = {
-  colorLand: "#e6e0cf", colorCommercial: "#e6dabd", colorIndustrial: "#dcd3bf",
-  colorEducation: "#e0dabb", colorMedical: "#ddd3b4", colorGreenspace: "#b3c194", colorWater: "#7ea6b8",
+  colorLand: "#dcdbd5", colorCommercial: "#d6d4cd", colorIndustrial: "#cdcbc4",
+  colorEducation: "#d3d4c8", colorMedical: "#d4d3cb", colorGreenspace: "#a4af8b", colorWater: "#6c96aa",
   colorRoads: "#a4a2a5", colorTrunks: "#9b999e", colorMotorways: "#929097",
 };
-const YARDS = "#c6d0a0";
-const PARKS = "#9fb27a";
-const PAVING = "#eadfc6";
+const YARDS = "#a5ad86";
+const PARKS = "#82925f";
+/** Flagstones and concrete. */
+const PAVING = "#cac8c2";
+const ROCK = "#a39f95";
 
 /** Settings of Mapbox Standard: names of places only, and neither its own houses nor its symbols. */
 export function basemapConfig(light: Light): Record<string, unknown> {
@@ -108,6 +111,7 @@ const paint = (map: MapboxMap, layer: string, name: string, value: unknown) =>
  */
 function addGround(map: MapboxMap): void {
   map.addSource("streets", { type: "vector", url: "mapbox://mapbox.mapbox-streets-v8" });
+  map.addSource("cover", { type: "geojson", data: coverUrl });
   const near = (from: number, to: number): Expression => ["interpolate", ["linear"], ["zoom"], from, 0, to, 1];
   add(map, { id: "yards", type: "background", slot: "bottom", minzoom: 14, paint: { "background-color": YARDS, "background-opacity": near(14, 15.2) } });
   const layers = [
@@ -116,22 +120,32 @@ function addGround(map: MapboxMap): void {
       filter: ["match", ["get", "class"], ["commercial_area", "industrial", "school", "hospital"], true, false],
       paint: {
         "fill-opacity": near(14, 15.2),
-        "fill-color": ["match", ["get", "class"], "commercial_area", GROUND.colorCommercial, "industrial", GROUND.colorIndustrial, "school", "#d5d3a8", GROUND.colorMedical],
+        "fill-color": ["match", ["get", "class"], "commercial_area", GROUND.colorCommercial, "industrial", GROUND.colorIndustrial, "school", "#b9bba0", GROUND.colorMedical],
       },
     },
     {
       id: "paving", type: "line", "source-layer": "road", minzoom: 13, layout: { "line-cap": "round", "line-join": "round" },
       filter: ["all", ["==", ["get", "structure"], "none"], ["match", ["get", "class"], ["primary", "secondary", "tertiary", "street", "street_limited", "pedestrian"], true, false]],
-      paint: { "line-color": PAVING, "line-width": metersWide(24), "line-opacity": near(13, 14) },
+      paint: { "line-color": PAVING, "line-width": metersWide(18), "line-opacity": near(13, 14) },
+    },
+    // Quays and rocks along the water. The parks go all the way out.
+    {
+      id: "shores", type: "line", "source-layer": "water", minzoom: 13,
+      paint: { "line-color": PAVING, "line-width": metersWide(26), "line-opacity": near(13, 14) },
     },
     {
       id: "parks", type: "fill", "source-layer": "landuse", minzoom: 13,
       filter: ["match", ["get", "class"], ["park", "grass", "wood", "scrub", "cemetery"], true, false],
       paint: { "fill-color": ["interpolate", ["linear"], ["zoom"], 13, GROUND.colorGreenspace, 15, PARKS], "fill-opacity": near(13, 14) },
     },
+    // Cliffs and quays the map has nothing for (scripts/cover.py).
+    {
+      id: "cover", type: "fill", source: "cover", minzoom: 13,
+      paint: { "fill-color": ["match", ["get", "kind"], "rock", ROCK, PAVING], "fill-opacity": near(13, 14) },
+    },
     { id: "water", type: "fill", "source-layer": "water", minzoom: 13, paint: { "fill-color": GROUND.colorWater } },
   ];
-  for (const layer of layers) add(map, { ...layer, source: "streets", slot: "bottom" });
+  for (const layer of layers) add(map, { source: "streets", slot: "bottom", ...layer });
 }
 
 const housesUrl = (raised: boolean) => `houses://${raised ? GROUND_CHANNEL : "flat"}`;
@@ -198,7 +212,26 @@ const ON_DECK_M = 4;
 interface BasemapStyle {
   _layers: Record<string, { id: string; filter?: unknown }>;
   setFilter(layer: string, filter: unknown, options: { validate: boolean }): void;
+  setLayoutProperty(layer: string, property: string, value: unknown): void;
 }
+
+/** Mapbox Standard itself, for what it has no setting for: private, so all of this must do without it. */
+function basemapOf(map: MapboxMap): BasemapStyle | undefined {
+  const { style } = map as unknown as { style?: { fragments?: { id: string; style: BasemapStyle }[] } };
+  const basemap = style?.fragments?.find((f) => f.id === "basemap")?.style;
+  return basemap?._layers && basemap;
+}
+
+/** Arrows on the streets, the numbers of houses and blocks, and tunnels, which would lie on top of the ground. */
+const CLUTTER = /-arrow|^(building|block)-number-label$|tunnel-/;
+
+function hideClutter(map: MapboxMap): void {
+  const basemap = basemapOf(map);
+  for (const { id } of Object.values(basemap?._layers ?? {})) {
+    if (CLUTTER.test(id)) basemap!.setLayoutProperty(id, "visibility", "none");
+  }
+}
+
 /** The filters Mapbox Standard's bridges came with. */
 let bridgeFilters: Map<string, unknown> | null = null;
 let flatBridges = true;
@@ -210,9 +243,8 @@ let flatBridges = true;
  */
 export function showFlatBridges(map: MapboxMap, shown: boolean): void {
   if (shown === flatBridges || footprints.length === 0) return;
-  const { style } = map as unknown as { style?: { fragments?: { id: string; style: BasemapStyle }[] } };
-  const basemap = style?.fragments?.find((f) => f.id === "basemap")?.style;
-  if (!basemap?._layers) return;
+  const basemap = basemapOf(map);
+  if (!basemap) return;
   flatBridges = shown;
   bridgeFilters ??= new Map(Object.values(basemap._layers).filter((l) => l.id.startsWith("bridge-")).map((l) => [l.id, l.filter]));
   const beside: Expression = [">=", ["distance", { type: "MultiPolygon", coordinates: footprints }], ON_DECK_M];
@@ -224,6 +256,7 @@ export function showFlatBridges(map: MapboxMap, shown: boolean): void {
 /** Builds the city on a map with Mapbox Standard loaded, on raised ground or flat. */
 export function buildCity(map: MapboxMap, raised: boolean): void {
   housesRaised = raised;
+  hideClutter(map);
   addGround(map);
   addHouses(map);
 }
