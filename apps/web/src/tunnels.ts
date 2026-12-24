@@ -24,6 +24,18 @@ const USED_BY: Partial<Record<Mode | "regional", Railway[]>> = {
 export const DEEP = 1000;
 export const isDeep = (point: Readonly<PathPoint>): boolean => point.length === 3 && point[2] < -DEEP / 2;
 
+/**
+ * Slussen's bus terminal is inside the rock, north of Katarinavägen, which goes up
+ * slantwise past it. Buses go into the rock and come out of it at these longitudes.
+ */
+const TERMINAL = { west: 18.0732, east: 18.0763, south: 59.3189, slant: 0.102, north: 59.31965, mouthIn: 18.08053, mouthOut: 18.07902 };
+/** How high above the sea the buses are in there. */
+export const TERMINAL_UP = 4;
+export const inTerminal = ([lon, lat]: readonly number[]): boolean =>
+  lon! > TERMINAL.west && lon! < TERMINAL.east && lat! < TERMINAL.north && lat! > TERMINAL.south + (TERMINAL.east - lon!) * TERMINAL.slant;
+/** Where a line that starts or ends in the terminal goes through the rock's side. */
+export const terminalMouth = (starts: boolean): number => (starts ? TERMINAL.mouthOut : TERMINAL.mouthIn);
+
 const M_LAT = 111_320;
 const M_LON = 56_800;
 /** The timetable's tracks can lie this far beside the real ones, in meters. */

@@ -8,7 +8,7 @@ import { AttributionControl, Map as MapboxMap, setAccessToken, type SourceSpecif
 import { basemapConfig, buildCity, clearStations, clearTrack, HOUSES_LAYER, raiseHouses, setCityLight, showFlatBridges, STYLE } from "./city";
 import { bridgeLayer, layOnBridges, loadBridges, onDeck, surfaceAt, type PathPoint } from "./bridges";
 import { densify, groundLift, groundScale, hasGround, GROUND_CHANNEL, GROUND_PROVIDER, GROUND_TILE_SIZE, layStreets, updateGround } from "./ground";
-import { isUnderground, loadTunnels } from "./tunnels";
+import { isDeep, isUnderground, loadTunnels } from "./tunnels";
 import { loadStations, openTracks, stationGround, stationLayers } from "./stations";
 import { BUS_STOPS_FROM_ZOOM, busStopLayers, setBusStops, type BusStop } from "./busStops";
 import { createTunnel, Darkness, depthAt, type Outside, type TunnelPiece } from "./underground";
@@ -95,8 +95,7 @@ const START_VIEW = {
 const STATION_VIEW_ZOOM = 14.5;
 const MAX_PITCH = 60;
 
-// Must match --sidebar-w and the breakpoint in style.css.
-const SIDEBAR_WIDTH = 320;
+// Must match the breakpoint in style.css.
 const smallScreen = window.matchMedia("(max-width: 640px)");
 
 // Nor written, or the houses would no longer hide the vehicles behind them.
@@ -316,13 +315,17 @@ function saveTheme(choice: ThemeChoice): void {
 }
 
 const GROUND_SOURCE = "ground";
+/** The houses wait this long for the ground's heights before they're built on flat ground. */
+const GROUND_WAIT_MS = 15_000;
+let groundWanted = 0;
 
 /** Raises the map as it's zoomed in. Called every frame. */
 function raiseGround(map: MapboxMap): void {
   const before = groundScale();
   updateGround(map, state.showGround);
   const scale = groundScale();
-  raiseHouses(map, state.showGround && hasGround());
+  groundWanted ||= performance.now();
+  raiseHouses(map, state.showGround && (hasGround() || performance.now() - groundWanted < GROUND_WAIT_MS), scale);
   showFlatBridges(map, !(state.showGround && hasGround()));
   if (scale === before) return;
   // Null rather than undefined, or Mapbox's own hills come back.
@@ -365,6 +368,31 @@ function applyTheme(map: MapboxMap | null): void {
 
   if (map) setCityLight(map, state.light);
   if (ride) ride.tunnel = ride.dig();
+}
+
+/** How long the light before stays over the map while the new one is painted, at least and at most. */
+const LIGHT_WAIT_MS = [500, 1500] as const;
+let changingLight = false;
+
+/** Changes the theme with the city's light fading over to the next. */
+function changeLight(map: MapboxMap | null): void {
+  if (!map || wantedLight() === state.light) return applyTheme(map);
+  if (changingLight) return;
+  changingLight = true;
+  const { lightLast } = els;
+  keepNextPicture(map, lightLast, () => {
+    document.documentElement.dataset.changing = "";
+    applyTheme(map);
+    const from = performance.now();
+    const fadeOnceDone = () => {
+      const waited = performance.now() - from;
+      if (waited < LIGHT_WAIT_MS[0] || (waited < LIGHT_WAIT_MS[1] && !map.areTilesLoaded())) return void requestAnimationFrame(fadeOnceDone);
+      delete lightLast.dataset.on;
+      delete document.documentElement.dataset.changing;
+      changingLight = false;
+    };
+    fadeOnceDone();
+  });
 }
 
 // --- Time ------------------------------------------------------------------
@@ -1251,6 +1279,7 @@ const els = {
   filmOpen: document.getElementById("film-open") as HTMLButtonElement,
   filmDark: document.getElementById("film-dark")!,
   filmLast: document.getElementById("film-last") as HTMLCanvasElement,
+  lightLast: document.getElementById("light-last") as HTMLCanvasElement,
   filmCaption: document.getElementById("film-caption")!,
   filmExit: document.getElementById("film-exit") as HTMLButtonElement,
   resetView: document.getElementById("reset-view") as HTMLButtonElement,
@@ -1760,7 +1789,7 @@ function setupControls(getMap: () => MapboxMap | null): void {
     button.addEventListener("click", () => {
       state.themeChoice = choice;
       saveTheme(choice);
-      applyTheme(getMap());
+      changeLight(getMap());
     });
     els.themeButtons.push(button);
     els.themeOptions.append(button);
@@ -1873,7 +1902,7 @@ function renderSidebar(): void {
  */
 function padMap(animate: boolean): void {
   if (!map) return;
-  const left = !smallScreen.matches && sidebarOpen() ? SIDEBAR_WIDTH : 0;
+  const left = !smallScreen.matches && sidebarOpen() ? document.getElementById("sidebar")!.offsetWidth : 0;
   // On a small screen the player covers the bottom third.
   const bottom = smallScreen.matches && !playerHidden() ? els.player.offsetHeight + 40 : 0;
   const padding = { top: 0, right: 0, bottom, left };
@@ -2035,11 +2064,15 @@ function isNearRide(position: PathPoint | null): boolean {
   return Math.hypot((position[0] - here[0]) * 56_800, (position[1] - here[1]) * 111_320) < CARS_WITHIN_M;
 }
 
+/** Whether a bus is inside the rock, in Slussen's terminal. */
+const inRock = (kind: Mode | "regional", position: PathPoint | null): boolean => kind === "bus" && position !== null && isDeep(position);
+
 function nearbyCars(): PlacedCar[] {
   const cars: PlacedCar[] = [];
   const ridden = ride?.travel();
   const riddenKind = kindOfRide();
   const add = (travel: Travel, t: number, build: Build, height = 0, kind?: Mode | "regional", sameLine = false) => {
+    if (kind && inRock(kind, positionAt(travel, t))) return;
     const placed = placeCars(travel, t, build, height, kind);
     // The ridden train is shown wherever it runs, and so are whole trains it meets
     // in its tunnel. Others go out of sight car by car as they enter theirs.
@@ -2110,7 +2143,7 @@ function modelsInView(dots: Dot[], ferries: FerryTrip[], live: LiveTrack[], zoom
     if (!position || Math.hypot((position[0] - lng) * 56_800, (position[1] - lat) * 111_320) > reach) return;
     const { x, y } = map!.project(onMap(position));
     if (x < -margin || y < -margin || x > width + margin || y > height + margin) return;
-    if (kind && isUnderground(kind, position)) return;
+    if (kind && (isUnderground(kind, position) || inRock(kind, position))) return;
     const real = build();
     const placed = placeCars(travel(), t, { ...real, scale: real.scale * larger(real.cars.length > 2 || real.cars[0]!.length > 40 ? 1.25 : 1.7) }, up, kind);
     if (placed.length === 0) return;
@@ -2257,8 +2290,15 @@ function carLayers(cars: PlacedCar[], place: { slot?: string; beforeId?: string 
   });
 }
 
+const IN_ROCK = "Bussen är i Slussens terminal, inne i berget.";
+
 function startRide(): void {
-  if (!map || ride || !selectedPosition()) return;
+  const position = selectedPosition();
+  if (!map || ride || !position) return;
+  if (inRock(kindOfRide() ?? "rail", position)) {
+    setNote(IN_ROCK, { ms: 6000 });
+    return;
+  }
   const { selected, liveSelected } = state;
   const trip = selected && state.trips.get(selected.id);
   const track = liveSelected ? tracks.get(liveSelected) : undefined;
@@ -2301,15 +2341,14 @@ function startRide(): void {
 }
 
 /** Puts the map's next picture on top of it, to fade over to what comes after. */
-function keepNextPicture(map: MapboxMap, then: () => void): void {
-  const { filmLast } = els;
+function keepNextPicture(map: MapboxMap, canvas: HTMLCanvasElement, then: () => void): void {
   // Copied as soon as it's drawn, since the picture isn't kept between frames.
   map.once("render", () => {
     const picture = map.getCanvas();
-    filmLast.width = picture.width;
-    filmLast.height = picture.height;
-    filmLast.getContext("2d")!.drawImage(picture, 0, 0);
-    filmLast.dataset.on = "";
+    canvas.width = picture.width;
+    canvas.height = picture.height;
+    canvas.getContext("2d")!.drawImage(picture, 0, 0);
+    canvas.dataset.on = "";
     then();
   });
   map.triggerRepaint();
@@ -2329,7 +2368,7 @@ function moveRideCamera(map: MapboxMap, travel: Travel, dt: number): boolean {
   else if (below !== ride.below && !ride.crossing) {
     const crossing = ride;
     crossing.crossing = true;
-    keepNextPicture(map, () => {
+    keepNextPicture(map, els.filmLast, () => {
       crossing.crossing = false;
       crossing.below = !crossing.below;
       crossing.throughAt = performance.now();
@@ -2379,6 +2418,11 @@ function rideFrame(dt: number): void {
   if (travel && travel.path.length >= 2) ride.aimedAt ||= performance.now();
   // A GPS vehicle new to the map has one fix, and no direction until the next.
   if (travel && travel.path.length < 2 && since < RIDE_WAIT_MS) return;
+  if (travel && inRock(kindOfRide() ?? "rail", positionAt(travel, ride.time()))) {
+    stopRide();
+    setNote(IN_ROCK, { ms: 6000 });
+    return;
+  }
   const running = travel && moveRideCamera(map, travel, dt);
   if (!running) {
     const live = state.liveSelected !== null;
@@ -2849,7 +2893,8 @@ function filmSubjects(): Subject[] {
   const subjects: Subject[] = [];
   for (const trip of state.visibleTrips) {
     // Long enough left for a shot.
-    if (!near(positionAt(trip, state.simTime)) || !positionAt(trip, state.simTime + 30)) continue;
+    const position = positionAt(trip, state.simTime);
+    if (!near(position) || !positionAt(trip, state.simTime + 30) || inRock(trip.mode, position)) continue;
     subjects.push({
       group: trip.mode,
       colorKey: trip.colorKey,
@@ -3001,7 +3046,7 @@ async function main(): Promise<void> {
   ]);
   // Not the style's globe, whose curve our layers would follow differently from the map.
   loadedMap.setProjection("mercator");
-  buildCity(loadedMap);
+  buildCity(loadedMap, state.showGround);
   clearStations(loadedMap, openTracks());
   addDarkness(loadedMap);
   setCityLight(loadedMap, state.light);
@@ -3131,7 +3176,7 @@ async function main(): Promise<void> {
     overlay.setProps({ layers: buildLayers(dots, ferries, loadedMap.getZoom()) });
 
     if (now - lastPanelUpdate > 250) {
-      if (wantedLight() !== state.light) applyTheme(loadedMap);
+      if (wantedLight() !== state.light) changeLight(loadedMap);
       updatePanel(counts, ferries.length);
       updateVehicleCard();
       if (filmCaption) morph(els.filmCaption, filmCaption());

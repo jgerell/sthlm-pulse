@@ -7,6 +7,7 @@ import { groundScale, groundVersion, heightAt } from "./ground";
 import type { Mesh } from "./models";
 import type { Light } from "./daylight";
 import { block, Faces } from "./stations";
+import { inTerminal } from "./tunnels";
 
 export interface BusStop {
   /** The station it belongs to. */
@@ -26,7 +27,10 @@ let stops: BusStop[] = [];
 
 export function setBusStops({ busStops: flat }: Network): void {
   stops = [];
-  for (let i = 0; i < flat.length; i += 4) stops.push({ id: flat[i]!, position: [flat[i + 1]!, flat[i + 2]!], heading: flat[i + 3]! });
+  for (let i = 0; i < flat.length; i += 4) {
+    const position: [number, number] = [flat[i + 1]!, flat[i + 2]!];
+    if (!inTerminal(position)) stops.push({ id: flat[i]!, position, heading: flat[i + 3]! });
+  }
   shown.key = "";
 }
 

@@ -21,6 +21,12 @@ OUT = "apps/server/src/schedule/roads.json"
 NEAR = (0.0007, 0.00036)  # About 40 m
 LANE_M = 3.2
 TWO_WAY_M = {"motorway": 7, "trunk": 7, "primary": 7, "secondary": 7, "tertiary": 6.5, "service": 4.5, "living_street": 5, "track": 3.5, "pedestrian": 5}
+# The ways in and out of Slussen's bus terminal, inside the rock: OpenStreetMap doesn't have
+# them, and SL's lines would be laid on Katarinavägen, on top of it. After SL's lines.
+TERMINAL = [
+    [(18.0823124, 59.3181943), (18.081115, 59.318255), (18.080534, 59.318336), (18.078932, 59.318534), (18.077365, 59.318695), (18.075235, 59.318947), (18.073632, 59.319279)],
+    [(18.073632, 59.319279), (18.073527, 59.319396), (18.073703, 59.319468), (18.075358, 59.319405), (18.076502, 59.319225), (18.077787, 59.318929), (18.07902, 59.318722), (18.080326, 59.318466)],
+]
 CLOSED = {"track", "pedestrian", "construction"}
 
 
@@ -97,6 +103,11 @@ def main(shapes, *files):
             for n, point in enumerate(points):
                 uses[point] += 2 if n in (0, len(points) - 1) else 1
             ways.append(([0 if road else 1, oneway, minor, aside(tags, oneway)], points))
+    for way in TERMINAL:
+        points = [(round(lon * 1e6), round(lat * 1e6)) for lon, lat in way]
+        for n, point in enumerate(points):
+            uses[point] += 2 if n in (0, len(points) - 1) else 1
+        ways.append(([0, 1, 0, 0], points))
     # Cut at the crossings, so every line goes from one to the next.
     streets = []
     for head, points in ways:

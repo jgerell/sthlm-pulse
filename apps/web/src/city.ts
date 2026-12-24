@@ -91,7 +91,7 @@ const housePaint = (window: string): Expression =>
 
 /** What a house has by when it's from. */
 const byStyle = (value: (style: (typeof STYLES)[number]) => unknown): Expression =>
-  ["match", ["get", "style"], ...STYLES.flatMap((style, i) => [i, value(style)]), value(STYLES[0]!)];
+  ["match", ["coalesce", ["get", "style"], 0], ...STYLES.flatMap((style, i) => [i, value(style)]), value(STYLES[0]!)];
 
 /** A width in meters on the ground, at any zoom level. */
 const metersWide = (meters: number): Expression =>
@@ -137,8 +137,14 @@ function addGround(map: MapboxMap): void {
 const housesUrl = (raised: boolean) => `houses://${raised ? GROUND_CHANNEL : "flat"}`;
 
 let housesRaised = false;
-/** Stands the houses on the raised ground, or on a flat one. Can be called every frame. */
-export function raiseHouses(map: MapboxMap, raised: boolean): void {
+let housesScale = 1;
+/**
+ * Stands the houses on the raised ground, or on a flat one. They rise with the ground, by
+ * its scale: they're gone for a while whenever they are built anew. Can be called every frame.
+ */
+export function raiseHouses(map: MapboxMap, raised: boolean, groundScale: number): void {
+  const scale = raised ? groundScale : 1;
+  if (scale !== housesScale) paint(map, HOUSES_LAYER, "building-vertical-scale", (housesScale = scale));
   if (raised === housesRaised) return;
   housesRaised = raised;
   (map.getSource("houses") as { setUrl(url: string): void } | undefined)?.setUrl(housesUrl(raised));
@@ -155,7 +161,7 @@ function addHouses(map: MapboxMap): void {
       "building-roof-shape": ["get", "roof"],
       // Not chimneys.
       "building-facade": ["all", ["has", "style"], [">=", meters, 4]],
-      "building-facade-floors": ["max", 1, ["get", "floors"]],
+      "building-facade-floors": ["max", 1, ["coalesce", ["get", "floors"], 1]],
       "building-facade-unit-width": byStyle((style) => style.unit),
       "building-facade-window": byStyle((style) => ["literal", style.window]),
     },
@@ -215,8 +221,9 @@ export function showFlatBridges(map: MapboxMap, shown: boolean): void {
   }
 }
 
-/** Builds the city on a map with Mapbox Standard loaded. */
-export function buildCity(map: MapboxMap): void {
+/** Builds the city on a map with Mapbox Standard loaded, on raised ground or flat. */
+export function buildCity(map: MapboxMap, raised: boolean): void {
+  housesRaised = raised;
   addGround(map);
   addHouses(map);
 }

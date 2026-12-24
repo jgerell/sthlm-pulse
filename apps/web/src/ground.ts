@@ -25,6 +25,9 @@ const TILES = 2 ** GROUND_ZOOM;
 /** Tiles kept around the middle of the map, on each side of a square. */
 const SIDE = 6;
 const SIZE = SIDE * GROUND_TILE_SIZE;
+/** From this zoom level the middle of the square will do to begin with, as many tiles on each side. */
+const MIDDLE_FROM_ZOOM = 14;
+const MIDDLE_SIDE = 4;
 const RETRY_MS = 15_000;
 /** How long the ground takes to rise once its heights are in. */
 const RISE_MS = 900;
@@ -34,6 +37,8 @@ let heights = new Float32Array(1);
 let west = 0;
 let north = 0;
 let loaded = false;
+/** Whether the square's outer tiles are in too. */
+let whole = false;
 let raised = 0;
 let version = 0;
 let risen = 0;
@@ -91,14 +96,16 @@ export function updateGround(map: MapboxMap, on: boolean): void {
   const { x, y } = MercatorCoordinate.fromLngLat(map.getCenter());
   const [cx, cy] = [x * TILES, y * TILES];
   // Stays put until the view nears an edge.
-  if (loaded && Math.min(cx - west, cy - north, west + SIDE - cx, north + SIDE - cy) > SIDE / 2 - 1) return;
+  if (whole && Math.min(cx - west, cy - north, west + SIDE - cx, north + SIDE - cy) > SIDE / 2 - 1) return;
   const [left, top] = [Math.round(cx) - SIDE / 2, Math.round(cy) - SIDE / 2];
   const wanted = Array.from({ length: SIDE * SIDE }, (_, i) => {
     const [tileX, tileY] = [left + (i % SIDE), top + Math.floor(i / SIDE)];
-    return { key: `${tileX}/${tileY}`, tileX, tileY };
+    const out = Math.max(Math.abs((i % SIDE) - (SIDE - 1) / 2), Math.abs(Math.floor(i / SIDE) - (SIDE - 1) / 2));
+    return { key: `${tileX}/${tileY}`, tileX, tileY, out };
   });
   if (performance.now() > retryAt) {
-    for (const { key, tileX, tileY } of wanted) {
+    // From the middle and out.
+    for (const { key, tileX, tileY } of wanted.toSorted((a, b) => a.out - b.out)) {
       if (tiles.has(key)) continue;
       tiles.set(key, loadTile(key, tileX, tileY).catch(() => {
         tiles.delete(key);
@@ -106,18 +113,21 @@ export function updateGround(map: MapboxMap, on: boolean): void {
       }));
     }
   }
-  if (!wanted.every(({ key }) => tiles.get(key) instanceof Float32Array)) return;
+  const missing = wanted.filter(({ key }) => !(tiles.get(key) instanceof Float32Array));
+  if (missing.length && (loaded || zoom < MIDDLE_FROM_ZOOM || missing.some(({ out }) => out < MIDDLE_SIDE / 2))) return;
 
   const next = new Float32Array(SIZE * SIZE);
   wanted.forEach(({ key }, i) => {
-    const tile = tiles.get(key) as Float32Array;
+    const tile = tiles.get(key);
+    if (!(tile instanceof Float32Array)) return;
     const [column, row] = [(i % SIDE) * GROUND_TILE_SIZE, Math.floor(i / SIDE) * GROUND_TILE_SIZE];
     for (let r = 0; r < GROUND_TILE_SIZE; r++) {
       next.set(tile.subarray(r * GROUND_TILE_SIZE, (r + 1) * GROUND_TILE_SIZE), (row + r) * SIZE + column);
     }
   });
+  whole = missing.length === 0;
   // The worker remembers them, should the square move.
-  tiles.clear();
+  if (whole) tiles.clear();
   [heights, west, north, loaded] = [next, left, top, true];
   version++;
 }

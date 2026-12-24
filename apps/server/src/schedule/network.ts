@@ -83,7 +83,7 @@ const MODES: Record<string, Mode> = {
 
 const SIMPLIFY_TOLERANCE_M = 4;
 // Bump when the cached network format changes, so old caches are rebuilt.
-const CACHE_VERSION = 9;
+const CACHE_VERSION = 10;
 const DAY = 86_400;
 
 export async function loadNetwork(gtfsDir: string, serviceDate: string): Promise<Network> {

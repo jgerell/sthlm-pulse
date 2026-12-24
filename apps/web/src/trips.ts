@@ -1,7 +1,7 @@
 import type { Mode, Network, Shape, Trip } from "./api";
 import type { Boarding } from "./boarding";
 import { layOnBridges, type PathPoint } from "./bridges";
-import { DEEP, isDeep, trackInTunnel } from "./tunnels";
+import { DEEP, inTerminal, isDeep, TERMINAL_UP, terminalMouth, trackInTunnel } from "./tunnels";
 import { colorKey, type ColorKey } from "./palette";
 
 const MAX_STRAIGHT_M = 90;
@@ -121,6 +121,7 @@ export function layShape(shape: Shape, mode: Mode): void {
   Object.assign(shape, out);
   easeOffBridges(shape, heights);
   layInTunnels(shape, mode);
+  if (mode === "bus") layInTerminal(shape);
   if (onRails) roundCorners(shape);
 }
 
@@ -371,6 +372,43 @@ function layInTunnels(shape: Shape, mode: Mode): void {
   });
   Object.assign(shape, out);
   decks.set(shape, heights);
+}
+
+/** Takes a bus line that starts or ends in Slussen's terminal into the rock there. */
+function layInTerminal(shape: Shape): void {
+  for (const starts of [true, false]) {
+    const { coords, dist } = shape;
+    const count = dist.length;
+    if (count < 2 || !inTerminal(starts ? coords.slice(0, 2) : coords.slice(-2))) continue;
+    const mouth = terminalMouth(starts);
+    const step = starts ? 1 : -1;
+    // The first point outside, from the terminal's end of the line.
+    let out = starts ? 0 : count - 1;
+    while (out >= 0 && out < count && coords[out * 2]! < mouth) out += step;
+    if (out < 0 || out >= count) continue;
+    const inside = out - step;
+    const at = (f: number) => [coords[inside * 2]! + (coords[out * 2]! - coords[inside * 2]!) * f, coords[inside * 2 + 1]! + (coords[out * 2 + 1]! - coords[inside * 2 + 1]!) * f] as const;
+    const share = (mouth - coords[inside * 2]!) / (coords[out * 2]! - coords[inside * 2]!);
+    const before = decks.get(shape);
+    const heights = new Map<number, number>();
+    // Two points at the mouth, a hair apart: one in the rock and one in the open.
+    const gap = starts ? [share * 0.98, share] : [share, share * 0.98];
+    const first = Math.max(inside, out);
+    const laid: Pick<Shape, "coords" | "dist"> = { coords: coords.slice(0, first * 2), dist: dist.slice(0, first) };
+    for (const f of gap) {
+      laid.coords.push(...at(f));
+      laid.dist.push(dist[inside]! + (dist[out]! - dist[inside]!) * f);
+    }
+    laid.coords.push(...coords.slice(first * 2));
+    laid.dist.push(...dist.slice(first));
+    laid.dist.forEach((_, i) => {
+      const old = i < first ? before?.get(i) : i >= first + 2 ? before?.get(i - 2) : undefined;
+      if (starts ? i <= first : i > first) heights.set(i, TERMINAL_UP - DEEP);
+      else if (old !== undefined) heights.set(i, old);
+    });
+    Object.assign(shape, laid);
+    decks.set(shape, heights);
+  }
 }
 
 /**
