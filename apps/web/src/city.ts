@@ -1,6 +1,7 @@
 // The city the traffic runs through: Mapbox Standard in colors of our own, with houses that
 // have windows and roofs, landmarks and pavements. One style does for every light.
 import coverUrl from "./data/cover.json?url";
+import cuttingsUrl from "./data/cuttings.json?url";
 import { addTileProvider, type LayerSpecification, type Map as MapboxMap, type SourceSpecification } from "mapbox-gl/esm";
 // Mapbox loads what draws houses on demand, and drops the house tiles that arrive before it.
 import "mapbox-gl/dist/esm/hd.shared.js";
@@ -8,6 +9,7 @@ import { GROUND_CHANNEL } from "./ground";
 import housesProvider from "./houses.provider.ts?worker&url";
 import { footprints } from "./bridges";
 import STYLES from "./data/house-styles.json";
+import OWN from "./data/own-houses.json";
 import type { Light } from "./daylight";
 
 type Expression = unknown[];
@@ -18,6 +20,8 @@ export const STYLE = "mapbox://styles/mapbox/standard";
 export const HOUSES_LAYER = "houses";
 const LANDMARKS_LAYER = "landmarks";
 const CLEARED_LAYER = "cleared";
+const OWN_LAYER = "own-houses";
+const OWN_PARTS = ["house", "glass", "lit"] as const;
 
 /** Plaster and brick, for landmarks without colors of their own below. */
 const FACADES = ["#e3bd85", "#eddcb8", "#dba883", "#e9e1d2", "#c98d78", "#ecc9a8", "#dccba6", "#e2d8c8"];
@@ -96,6 +100,11 @@ const housePaint = (window: string): Expression =>
 const byStyle = (value: (style: (typeof STYLES)[number]) => unknown): Expression =>
   ["match", ["coalesce", ["get", "style"], 0], ...STYLES.flatMap((style, i) => [i, value(style)]), value(STYLES[0]!)];
 
+const BALLAST = "#827b74";
+
+/** Pictures from scripts/textures.py. */
+const textureUrl = (name: string) => new URL(`/textures/${name}.png`, location.href).href;
+
 /** A width in meters on the ground, at any zoom level. */
 const metersWide = (meters: number): Expression =>
   ["interpolate", ["exponential", 2], ["zoom"], 12, (meters * 2 ** 12) / 39_930, 22, (meters * 2 ** 22) / 39_930];
@@ -113,8 +122,22 @@ function addGround(map: MapboxMap): void {
   map.addSource("streets", { type: "vector", url: "mapbox://mapbox.mapbox-streets-v8" });
   map.addSource("cover", { type: "geojson", data: coverUrl });
   const near = (from: number, to: number): Expression => ["interpolate", ["linear"], ["zoom"], from, 0, to, 1];
+  // The same picture for every tile, so it lies still on the ground. A tile is 156 m wide, and from zoom 17 half that.
+  for (const name of ["grass", "grain"]) {
+    map.addSource(name, { type: "raster", tiles: [textureUrl(name)], tileSize: 256, minzoom: 17, maxzoom: 18 });
+  }
+  for (const name of ["grass", "slabs"]) {
+    map.loadImage(textureUrl(name), (_, image) => {
+      if (image && !map.hasImage(name)) map.addImage(name, image);
+    });
+  }
+  const texture = (id: string) => ({ id: `${id}-texture`, type: "raster", source: id, minzoom: 16, paint: { "raster-opacity": near(16, 16.8), "raster-fade-duration": 0 } });
   add(map, { id: "yards", type: "background", slot: "bottom", minzoom: 14, paint: { "background-color": YARDS, "background-opacity": near(14, 15.2) } });
   const layers = [
+    texture("grass"),
+    // Where there are hardly any yards (scripts/cover.py).
+    { id: "district", type: "fill", source: "cover", minzoom: 14, filter: ["==", ["get", "kind"], "district"], paint: { "fill-color": PAVING, "fill-opacity": near(14, 15.2) } },
+    { id: "district-slabs", type: "fill", source: "cover", minzoom: 16, filter: ["==", ["get", "kind"], "district"], paint: { "fill-pattern": "slabs", "fill-opacity": near(16, 16.8) } },
     {
       id: "blocks", type: "fill", "source-layer": "landuse", minzoom: 14,
       filter: ["match", ["get", "class"], ["commercial_area", "industrial", "school", "hospital"], true, false],
@@ -128,6 +151,11 @@ function addGround(map: MapboxMap): void {
       filter: ["all", ["==", ["get", "structure"], "none"], ["match", ["get", "class"], ["primary", "secondary", "tertiary", "street", "street_limited", "pedestrian"], true, false]],
       paint: { "line-color": PAVING, "line-width": metersWide(18), "line-opacity": near(13, 14) },
     },
+    {
+      id: "slabs", type: "line", "source-layer": "road", minzoom: 16, layout: { "line-cap": "butt", "line-join": "round" },
+      filter: ["all", ["==", ["get", "structure"], "none"], ["match", ["get", "class"], ["primary", "secondary", "tertiary", "street", "street_limited", "pedestrian"], true, false]],
+      paint: { "line-pattern": "slabs", "line-width": metersWide(18), "line-opacity": near(16, 16.8) },
+    },
     // Quays and rocks along the water. The parks go all the way out.
     {
       id: "shores", type: "line", "source-layer": "water", minzoom: 13,
@@ -138,14 +166,23 @@ function addGround(map: MapboxMap): void {
       filter: ["match", ["get", "class"], ["park", "grass", "wood", "scrub", "cemetery"], true, false],
       paint: { "fill-color": ["interpolate", ["linear"], ["zoom"], 13, GROUND.colorGreenspace, 15, PARKS], "fill-opacity": near(13, 14) },
     },
+    {
+      id: "parks-texture", type: "fill", "source-layer": "landuse", minzoom: 16,
+      filter: ["match", ["get", "class"], ["park", "grass", "wood", "scrub", "cemetery"], true, false],
+      paint: { "fill-pattern": "grass", "fill-opacity": near(16, 16.8) },
+    },
     // Cliffs and quays the map has nothing for (scripts/cover.py).
     {
-      id: "cover", type: "fill", source: "cover", minzoom: 13,
+      id: "cover", type: "fill", source: "cover", minzoom: 13, filter: ["!=", ["get", "kind"], "district"],
       paint: { "fill-color": ["match", ["get", "kind"], "rock", ROCK, PAVING], "fill-opacity": near(13, 14) },
     },
+    texture("grain"),
     { id: "water", type: "fill", "source-layer": "water", minzoom: 13, paint: { "fill-color": GROUND.colorWater } },
   ];
   for (const layer of layers) add(map, { source: "streets", slot: "bottom", ...layer });
+  // Streets that go over the metro in a cutting (scripts/tracks.py) are bridges of ours: the map's own lie on its floor.
+  map.addSource("cuttings", { type: "geojson", data: cuttingsUrl });
+  add(map, { id: "cuttings", type: "fill", source: "cuttings", slot: "middle", minzoom: 14, paint: { "fill-color": BALLAST } });
 }
 
 const housesUrl = (raised: boolean) => `houses://${raised ? GROUND_CHANNEL : "flat"}`;
@@ -190,9 +227,26 @@ function addHouses(map: MapboxMap): void {
       "model-opacity": ["interpolate", ["linear"], ["zoom"], 14.2, 0, 14.6, 1],
     },
   });
+  addOwnHouses(map);
   // Houses reaching into it are left out. Has to come after them.
   map.addSource(CLEARED_LAYER, { type: "geojson", data: NOTHING });
   add(map, { id: CLEARED_LAYER, type: "clip", source: CLEARED_LAYER, slot: "middle", layout: { "clip-layer-types": ["model"] } });
+}
+
+/** Houses with models of their own (scripts/villa.py), a layer for each part as the windows change with the light. */
+function addOwnHouses(map: MapboxMap): void {
+  map.addSource(OWN_LAYER, {
+    type: "geojson",
+    data: { type: "FeatureCollection", features: OWN.map(({ at, model }) => ({ type: "Feature", properties: { model }, geometry: { type: "Point", coordinates: at as [number, number] } })) },
+  });
+  for (const part of OWN_PARTS) {
+    for (const { model } of OWN) map.addModel(`${model}-${part}`, new URL(`/models/${model}-${part}.glb`, location.origin).href);
+    add(map, {
+      id: `${OWN_LAYER}-${part}`, type: "model", source: OWN_LAYER, slot: "middle", minzoom: 15,
+      layout: { "model-id": ["concat", ["get", "model"], `-${part}`] },
+      paint: part === "house" ? {} : { "model-color": GLASS, "model-color-mix-intensity": 1, "model-cast-shadows": false },
+    });
+  }
 }
 
 /** Some windows are lit when it's dark; the rest stay glass. */
@@ -200,6 +254,8 @@ function lightWindows(map: MapboxMap, dark: boolean): void {
   paint(map, HOUSES_LAYER, "building-color", housePaint(dark ? "#ffcf8a" : GLASS));
   paint(map, HOUSES_LAYER, "building-emissive-strength", ["match", ["get", "building-part"], "window", dark ? 0.85 : 0.05, "door", 0.1, 0]);
   paint(map, HOUSES_LAYER, "building-facade-emissive-chance", dark ? 0.35 : 0);
+  paint(map, `${OWN_LAYER}-lit`, "model-color", dark ? "#ffcf8a" : GLASS);
+  paint(map, `${OWN_LAYER}-lit`, "model-emissive-strength", dark ? 0.85 : 0.05);
   paint(map, LANDMARKS_LAYER, "model-color", landmarkPaint(dark ? "#ffd9a0" : GLASS));
   paint(map, LANDMARKS_LAYER, "model-emissive-strength", ["match", ["get", "part"], "window", dark ? 0.55 : 0, "door", dark ? 1 : 0, "wall", dark ? 0.12 : 0, 0]);
 }
@@ -222,8 +278,8 @@ function basemapOf(map: MapboxMap): BasemapStyle | undefined {
   return basemap?._layers && basemap;
 }
 
-/** Arrows on the streets, the numbers of houses and blocks, and tunnels, which would lie on top of the ground. */
-const CLUTTER = /-arrow|^(building|block)-number-label$|tunnel-/;
+/** Arrows on the streets, the numbers of houses and blocks, tunnels, which would lie on top of the ground, and the ferries' dashed routes. */
+const CLUTTER = /-arrow|^(building|block)-number-label$|tunnel-|^ferry/;
 
 function hideClutter(map: MapboxMap): void {
   const basemap = basemapOf(map);
@@ -272,6 +328,10 @@ const M_LON = 56_800;
 
 type Quad = { type: "Feature"; properties: object; geometry: { type: "Polygon"; coordinates: number[][][] } };
 
+/** Sergels torg's fountain is one model with its obelisk, and the tram grazes its rim, so it stays. */
+const FOUNTAIN = [18.0652, 59.33258] as const;
+const FOUNTAIN_M = 45;
+
 /** What's always clear: the outdoor stations. */
 let alwaysClear: Quad[] = [];
 
@@ -293,7 +353,7 @@ function quadsAlong(stretches: [number, number][][], meters: number): Quad[] {
     const a = path[i]!;
     const [east, north] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
     const length = Math.hypot(east, north);
-    if (length < 0.5) return [];
+    if (length < 0.5 || [a, b].some(([lon, lat]) => Math.hypot((lon - FOUNTAIN[0]) * M_LON, (lat - FOUNTAIN[1]) * M_LAT) < FOUNTAIN_M)) return [];
     const [x, y] = [((north / length) * meters) / 2 / M_LON, ((-east / length) * meters) / 2 / M_LAT];
     const corners = [[a[0] + x, a[1] + y], [b[0] + x, b[1] + y], [b[0] - x, b[1] - y], [a[0] - x, a[1] - y]];
     return [{ type: "Feature" as const, properties: {}, geometry: { type: "Polygon" as const, coordinates: [[...corners, corners[0]!]] } }];

@@ -3,7 +3,7 @@
 // (scripts/metro.py). Gamla stan is made after photos, with the bridge over Söderström
 // and the tunnels at both ends.
 import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
-import { footprints, onDeck } from "./bridges";
+import { footprints, onDeck, streetOver } from "./bridges";
 import { groundScale, groundVersion, trueHeight } from "./ground";
 import type { Mesh } from "./models";
 import type { Light } from "./daylight";
@@ -68,17 +68,11 @@ export async function loadStations(): Promise<void> {
   footprints.push([[...ring, ring[0]!]]);
 }
 
-/** The tracks through the stations, for leveling the ground there, and the ground that has to go at Gamla stan. */
-export function stationGround(): { tracks: Float32Array[]; cut: Float32Array } {
+/** The ground that has to go at Gamla stan. */
+export function stationCut(): Float32Array {
   const track = decode(crossing!.track);
-  return {
-    tracks: sections.slice(1).map(({ track, lanes }) => {
-      const points = decode(track);
-      return Float32Array.from(points.flatMap((_, i) => aside(points, i, middleOf(lanes, i - EXTRA))));
-    }),
-    // The bed is some meters wider to the east.
-    cut: Float32Array.from(track.flatMap((_, i) => [...aside(track, i, 2), crossing!.heights[i]! / 100 - 0.9])),
-  };
+  // The bed is some meters wider to the east.
+  return Float32Array.from(track.flatMap((_, i) => [...aside(track, i, 2), crossing!.heights[i]! / 100 - 0.9]));
 }
 
 /** The tracks along the outdoor platforms, where no house can stand. */
@@ -87,11 +81,6 @@ export function openTracks(): [number, number][][] {
     const points = decode(track);
     return lanes.map(([from, ...offsets]) => offsets.map((right, i) => aside(points, i + from! + EXTRA, right / 10)));
   });
-}
-
-function middleOf(lanes: number[][], row: number): number {
-  const there = offsetsAt(lanes, Math.min(HALF_ROWS * 2, Math.max(0, row)));
-  return there.length ? (Math.min(...there) + Math.max(...there)) / 2 : 0;
 }
 
 const offsetsAt = (lanes: number[][], row: number): number[] =>
@@ -231,7 +220,7 @@ function buildStation(section: Section): Built {
   const track = decode(section.track);
   const flat = groundScale() === 0;
   const own = section === sections[0] ? crossing : null;
-  const raw = track.map((_, i) => {
+  const levels = track.map((_, i) => {
     if (flat) return 0;
     if (own) {
       const row = Math.min(own.heights.length - 1, Math.max(0, i - EXTRA + (-HALF_ROWS * STEP_M - own.from) / STEP_M));
@@ -239,14 +228,9 @@ function buildStation(section: Section): Built {
     }
     const heights = offsetsAt(section.lanes, Math.min(HALF_ROWS * 2, Math.max(0, i - EXTRA))).map((right) => {
       const [lon, lat] = aside(track, i, right);
-      return Math.max(trueHeight(lon / 360 + 0.5, 0.5 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / (2 * Math.PI)), onDeck([lon, lat], "metro")[2] ?? 0);
+      return onDeck([lon, lat], "metro")[2] ?? trueHeight(lon / 360 + 0.5, 0.5 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / (2 * Math.PI));
     });
     return heights.reduce((sum, h) => sum + h, 0) / (heights.length || 1);
-  });
-  // As even as the trains run there (railHeight in ride.ts).
-  const levels = raw.map((here, i) => {
-    const samples = [-14, -7, 0, 7, 14].map((d) => raw[Math.min(raw.length - 1, Math.max(0, i + d))]!);
-    return Math.max(here, samples.reduce((sum, h) => sum + h, 0) / samples.length);
   });
   const middle = EXTRA + HALF_ROWS;
   const [origin, base] = [track[middle]!, levels[middle]!];
@@ -254,7 +238,11 @@ function buildStation(section: Section): Built {
   const parts: Parts = { bed: new Faces(), body: new Faces(), glow: new Faces(), signs: new Faces() };
   if (!own || flat) layTracks(parts.bed, place, section.lanes, -HALF_ROWS, STEP_M);
   if (!own) layBed(parts.bed, place, section);
-  for (const platform of section.platforms) buildPlatform(parts, place, section, platform);
+  const under = (along: number, right: number): boolean => {
+    const [x, y] = place(along, right, 0);
+    return !own && streetOver([origin[0] + x / metersEast(origin[1]), origin[1] + y / M_LAT], OVERHEAD_M);
+  };
+  for (const platform of section.platforms) buildPlatform(parts, place, section, platform, under);
   if (own) {
     // Low panels between the two middle tracks.
     for (let s = -60; s < 78; s += 6) {
@@ -318,7 +306,10 @@ function layBed(faces: Faces, place: Place, { lanes, platforms }: Section): void
   }
 }
 
-function buildPlatform({ bed, body, glow, signs }: Parts, place: Place, { name }: Section, { from, edges, roof }: Section["platforms"][number]): void {
+/** Streets this close to a point of a platform, in meters, go over it. */
+const OVERHEAD_M = 9;
+
+function buildPlatform({ bed, body, glow, signs }: Parts, place: Place, { name }: Section, { from, edges, roof }: Section["platforms"][number], under: (along: number, right: number) => boolean): void {
   const rows = edges.length / 2;
   const first = (from - HALF_ROWS) * STEP_M;
   const last = first + (rows - 1) * STEP_M;
@@ -349,7 +340,7 @@ function buildPlatform({ bed, body, glow, signs }: Parts, place: Place, { name }
     bed.quad([place(s, l, -0.2), place(s, r, -0.2), place(s, r, top), place(s, l, top)], shade(CONCRETE, 0.75));
   }
 
-  const [roofFrom, roofTo] = name === "Gamla stan" ? [first, Math.min(last, (GAMLA_STAN_ROOF_TO - HALF_ROWS) * STEP_M)] : roofOver(roof, first, last);
+  const [roofFrom, roofTo] = name === "Gamla stan" ? [first, Math.min(last, (GAMLA_STAN_ROOF_TO - HALF_ROWS) * STEP_M)] : besideStreets(roofOver(roof, first, last), (s) => under(s, center(s)));
   if (name === "Gamla stan") sawtooth(body, glow, place, across, roofFrom, roofTo);
   else canopy(body, glow, place, across, roofFrom, roofTo, paint);
   // One row of posts, or two on a wide platform.
@@ -362,7 +353,7 @@ function buildPlatform({ bed, body, glow, signs }: Parts, place: Place, { name }
   // The way down to the ticket hall, in glass, at the roof's outer end.
   const outer = Math.abs(roofFrom - first) < Math.abs(last - roofTo) ? roofFrom + 5 : roofTo - 14;
   const hall = Math.min(4.4, width(outer + 4) - 3);
-  if (hall > 1.8 && name !== "Gamla stan") {
+  if (hall > 1.8 && roofTo - roofFrom > 14 && name !== "Gamla stan") {
     const at = center(outer + 4);
     block(body, place, [outer, outer + 9], [at - hall / 2, at + hall / 2], [top, top + 3.9], GLASS);
     block(body, place, [outer - 0.2, outer + 9.2], [at - hall / 2 - 0.15, at + hall / 2 + 0.15], [top + 3.9, top + 4.15], paint);
@@ -371,7 +362,7 @@ function buildPlatform({ bed, body, glow, signs }: Parts, place: Place, { name }
   // Lamps where there is no roof, each with a name sign on every other post.
   let lamps = 0;
   for (let s = first + 8; s < last - 4; s += LAMP_EVERY_M) {
-    if (s > roofFrom - 6 && s < roofTo + 6) continue;
+    if (s > roofFrom - 6 && s < roofTo + 6 || under(s, center(s))) continue;
     const at = center(s);
     block(body, place, [s - 0.1, s + 0.1], [at - 0.1, at + 0.1], [top, top + 6.4], paint);
     const arm = Math.min(1.7, width(s) / 2);
@@ -400,6 +391,17 @@ function roofOver(roof: string, first: number, last: number): [number, number] {
     else b++;
   }
   return [Math.max(first + 1, first + a * STEP_M), Math.min(last - 1, first + b * STEP_M)];
+}
+
+/** The longest part of a roof that has no street right above it. */
+function besideStreets([from, to]: [number, number], under: (s: number) => boolean): [number, number] {
+  let best: [number, number] = [from, from];
+  let start = from;
+  for (let s = from; s <= to; s += 1) {
+    if (under(s)) start = s + 1;
+    else if (s - start > best[1] - best[0]) best = [start, s];
+  }
+  return best;
 }
 
 /** A flat roof whose sides turn up a little, with a painted edge and lights under it. */

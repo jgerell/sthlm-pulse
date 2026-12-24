@@ -7,7 +7,7 @@ above the sea, for every few meters.
 """
 import math
 
-import slussen
+import rebuilt
 
 STEP_M = 5
 # A street this close makes the shore a quay, unless it's high above the water.
@@ -25,7 +25,7 @@ EVEN = 7
 
 
 def build(shores, is_water, streets, box, Near, meters, degrees, pieces):
-    ground, rebuilt = Near(), slussen.read()
+    ground, height_rebuilt = Near(), rebuilt.read()
     for line in streets:
         if box[0] < line[0][0] < box[2] and box[1] < line[0][1] < box[3]:
             for (x, y, z), _ in pieces([(*meters(p), p[2]) for p in line], 4):
@@ -64,8 +64,8 @@ def build(shores, is_water, streets, box, Near, meters, degrees, pieces):
             if RIKSPLAN[0] < here[0] < RIKSPLAN[2] and RIKSPLAN[1] < here[1] < RIKSPLAN[3] and n[1] > 0:
                 far = ground.nearest((spot[0] + n[0] * 6, spot[1] + n[1] * 6), RIKSPLAN_REACH_M)
                 street = far and (0, far[1])
-            # Slussen's are made with its ground.
-            if not street or not LOWEST_M < street[1] < (HIGH_WALL_M if street[0] < HIGH_STREET_M else HIGHEST_M) or place in seen or rebuilt(*degrees(*spot))[1]:
+            # Where the ground is rebuilt, they are made with it.
+            if not street or not LOWEST_M < street[1] < (HIGH_WALL_M if street[0] < HIGH_STREET_M else HIGHEST_M) or place in seen or height_rebuilt(*degrees(*spot))[1]:
                 rows.append(None)
                 continue
             seen.add(place)

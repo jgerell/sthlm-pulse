@@ -1,6 +1,6 @@
 """Builds apps/web/src/data/streets.bin: the streets that the ground is laid level under
 (see leveling.ts), and the middle of the city's bridges in bridges.json (see bridges.py),
-and its quays (quays.py), from OpenStreetMap. Run slussen.py before it. Needs numpy, shapely
+its quays (quays.py), and the floor of the metro's cuttings under streets (cuttings.json), from OpenStreetMap. Run rebuilt.py and tracks.py before it. Needs numpy, shapely
 and dwebp.
 
     python scripts/streets.py tiles/ roads-*.json bridges.json water-*.json
@@ -29,14 +29,19 @@ import urllib.error
 import urllib.request
 
 import numpy as np
+import shapely
+from shapely.geometry import LineString, mapping
+from shapely.ops import unary_union
 
 import bridges
 import quays
-import slussen
+import rebuilt
+import tracks
 import water
 
 OUT = "apps/web/src/data/streets.bin"
 BRIDGES = "apps/web/src/data/bridges.json"
+CUTTINGS = "apps/web/src/data/cuttings.json"
 QUAYS = "apps/web/src/data/quays.json"
 STEP = (0.00004, 0.00002, 0.25)  # About 2 m; also in ground.worker.ts
 CITY = (17.65, 59.1, 18.45, 59.55)
@@ -121,11 +126,11 @@ def heights_from(folder):
 
 
 def with_rebuilt(height):
-    """The elevation model is from before the new Slussen."""
-    rebuilt = slussen.read()
+    """The elevation model where the ground hasn't been rebuilt."""
+    height_rebuilt = rebuilt.read()
 
     def right(lon, lat):
-        up, share = rebuilt(lon, lat, 1)
+        up, share = height_rebuilt(lon, lat, 1)
         return up * share + height(lon, lat) * (1 - share) if share else height(lon, lat)
 
     return right
@@ -191,10 +196,10 @@ def with_heights(streets, height, bridge_ends):
     for _ in range(ROUNDS):
         around = np.bincount(ends[:, 0], even[ends[:, 1]], len(points)) / np.maximum(count, 1)
         even = np.where(count > 0, found * 0.15 + even * 0.25 + around * 0.6, found)
-    # Slussen's ground is even already.
-    rebuilt = slussen.read()
+    # The rebuilt ground is even already.
+    height_rebuilt = rebuilt.read()
     for i, point in enumerate(points):
-        up, share = rebuilt(*point, 1)
+        up, share = height_rebuilt(*point, 1)
         even[i] += (up - even[i]) * share
     return [[(*points[i], even[i]) for i in numbers] for numbers in lines]
 
@@ -205,8 +210,26 @@ def within(line, box):
 
 def main(folder, *files):
     middle, streets, seen, elements, bridge_ends = [], [], set(), {}, set()
-    for name in files:
-        for way in json.load(open(name))["elements"]:
+    height = with_rebuilt(heights_from(folder))
+    with open(BRIDGES) as f:
+        old = json.load(f)
+    found = {(e["type"], e["id"]): e for name in files for e in json.load(open(name))["elements"]}
+    ways, floors = tracks.streets_over([e for (kind, _), e in found.items() if kind == "way" and "geometry" in e], old, height)
+    # Under those streets the map still draws them, on the floor of the cutting: this covers it.
+    floor = unary_union([LineString(path).buffer(14, cap_style="flat") for path in floors]).buffer(-7).simplify(0.5)
+    with open(CUTTINGS, "w") as f:
+        json.dump({"type": "Feature", "properties": {}, "geometry": mapping(shapely.set_precision(shapely.transform(floor, lambda xy: xy / M), 1e-6))}, f, separators=(",", ":"))
+        f.write("\n")
+    # The streets that meet a bridge over the metro have to come up to it, wherever it is.
+    is_over = bridges.over_tracks(old)
+    up_to = set()
+    for way in ways:
+        line = [(p["lon"], p["lat"]) for p in way["geometry"]]
+        if "highway" in way.get("tags", {}) and way["tags"].get("bridge", "no") != "no" and len(line) > 1 and is_over(line):
+            up_to |= {bridges.key(line[0]), bridges.key(line[-1])}
+    others = [e for (kind, _), e in found.items() if kind != "way" or "geometry" not in e]
+    for part in (ways, others):
+        for way in part:
             tags = way.get("tags", {})
             if tags.get("bridge", "no") != "no" or tags.get("man_made") == "bridge":
                 if way["type"] == "way" or "members" in way:
@@ -222,13 +245,12 @@ def main(folder, *files):
             line = [(p["lon"], p["lat"]) for p in way["geometry"]]
             minor = kind in ("service", "pedestrian")
             serves = kind == "service" and tags.get("service") not in ("driveway", "parking_aisle")
-            if within(line, MIDDLE) and (kind in LARGE or kind in SMALL or serves):
+            if (within(line, MIDDLE) or any(bridges.key(p) in up_to for p in line)) and (kind in LARGE or kind in SMALL or serves):
                 middle.append((minor, line))
             elif kind in LARGE or kind in SMALL and within(line, CITY):
                 streets.append((minor, line))
-    raised = with_heights([line for _, line in middle], (height := with_rebuilt(heights_from(folder))), bridge_ends)
-    with open(BRIDGES) as f:
-        decks, stubs = bridges.build(elements.values(), raised, json.load(f), height, MIDDLE)
+    raised = with_heights([line for _, line in middle], height, bridge_ends)
+    decks, stubs = bridges.build(elements.values(), raised, old, height, MIDDLE)
     with open(BRIDGES, "w") as f:
         json.dump(decks, f, separators=(",", ":"))
         f.write("\n")

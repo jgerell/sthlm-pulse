@@ -2,10 +2,11 @@
 meet (see streets.py, which runs this): a deck has the street's own height at both ends.
 
 Each row is a deck: what it carries (0 road, 1 rail, 2 metro, 3 tram, 4 walk, 5 Slussen's
-golden bridge), its width in
+golden bridge, 6 under the metro, see tracks.py), its width in
 meters, then lon, lat and height above the sea for each point. A road with a negative width
 lies on a wider deck, and is only its surface. Large bridges and those outside the middle of
-the city are kept as they are in the file, but come down to the street where they end.
+the city are kept as they are in the file, unless they go over the metro, but come down to
+the street where they end.
 """
 import collections
 import math
@@ -13,8 +14,9 @@ import math
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
+from shapely.strtree import STRtree
 
-ROAD, WALK, GOLD = 0, 4, 5
+ROAD, METRO, WALK, GOLD, SPAN = 0, 2, 4, 5, 6
 M = (56_800, 111_320)
 LANES = {"motorway", "trunk", "primary", "secondary", "tertiary", "busway", "unclassified", "residential", "living_street", "service"}
 WALKS = {"pedestrian", "footway", "cycleway", "path"}
@@ -25,6 +27,12 @@ LARGE_M = 300
 ABOVE_M = 0.12
 BESIDE_M = 22
 SMALLEST_M = 10
+NEAR_METRO_M = 90
+# Streets pass at least this far above its rails.
+OVER_METRO_M = 5.6
+BESIDE_TRACKS_M = 10
+# But not over the metro's bridge at Gamla stan, which is laid by hand (metro.py).
+GAMLA_STAN = (18.063, 59.3185, 18.071, 59.3265)
 # Up here nobody walks out onto the ground: the lift's bridge is level with Mosebacke.
 LEVEL = {"Katarina Gångbro"}
 # Part of a landmark's own model.
@@ -88,16 +96,27 @@ def key(p):
     return round(p[0], 7), round(p[1], 7)
 
 
+def in_gamla_stan(row):
+    return GAMLA_STAN[0] < row[2] < GAMLA_STAN[2] and GAMLA_STAN[1] < row[3] < GAMLA_STAN[3]
+
+
+def over_tracks(rows):
+    """Tells whether a line goes over the metro where it lies on the ground."""
+    tree = STRtree([LineString(spots_of(row)) for row in rows if row[0] == METRO and row[1] < 0])
+    return lambda line: len(tree.query(LineString([meters(p) for p in line]), "dwithin", BESIDE_TRACKS_M)) > 0
+
+
 def build(elements, streets, old, height, box):
     """The new rows, and stubs of street that hold the ground up where decks end without one."""
     inside = lambda p: box[0] < p[0] < box[2] and box[1] < p[1] < box[3]
+    is_over = over_tracks(old)
     ways, outlines = {}, {}
     for e in elements:
         tags, line = e.get("tags", {}), [(p["lon"], p["lat"]) for p in e.get("geometry", ())]
         if e["type"] == "relation" and tags.get("man_made") == "bridge":
             rings = polygonize(unary_union([LineString([(p["lon"], p["lat"]) for p in m["geometry"]]) for m in e.get("members", ()) if m.get("role") == "outer" and "geometry" in m]))
             line = max((list(r.exterior.coords) for r in rings), key=len, default=[])
-        if len(line) < 2 or not inside(line[0]):
+        if len(line) < 2 or not inside(line[0]) and not ("bridge" in tags and "highway" in tags and is_over(line)):
             continue
         if tags.get("man_made") == "bridge" and len(line) > 3:
             outlines[e["id"]] = (tags, Polygon([meters(p) for p in line]).buffer(0))
@@ -119,6 +138,13 @@ def build(elements, streets, old, height, box):
         if row[0] == ROAD:
             for (x, y, z), way in pieces([(*meters(row[i:i + 2]), row[i + 2]) for i in range(2, len(row), 3)], 4):
                 decks.add((x, y), z, way, n)
+
+    metro = Near()
+    for row in old:
+        if row[0] == METRO and not in_gamla_stan(row):
+            for (x, y, z), _ in pieces([(*meters(row[i:i + 2]), row[i + 2]) for i in range(2, len(row), 3)], 4):
+                metro.add((x, y), z, row[1] < 0)
+    near_metro = lambda run, points: any(metro.nearest(meters(points[p]), NEAR_METRO_M) for p in run)
 
     # Every way as points, joined at the ends they share and to the ones right beside.
     points, node, lines, links = [], {}, {}, collections.defaultdict(dict)
@@ -154,6 +180,13 @@ def build(elements, streets, old, height, box):
     for number, run in lines.items():
         for p in run:
             owners[p].add(number)
+
+    def is_missing(run):
+        """Whether no deck in the file goes along this way."""
+        spots = list(pieces([meters(points[p]) for p in run], PIECE_M))
+        along = sum(any(abs(way[0] * u + way[1] * v) > 0.95 for _, _, (u, v), _ in decks.around(p, 5)) for p, way in spots)
+        return along < 0.5 * len(spots)
+
     for first in range(len(points)):
         if first in found or not links[first]:
             continue
@@ -171,8 +204,18 @@ def build(elements, streets, old, height, box):
         pins = {}
         if extent > LARGE_M and not all(ways[n][0] for n in numbers):
             # The walks along a large bridge are level with it.
-            large |= {n for n in numbers if not ways[n][0]}
+            roads = {n for n in numbers if not ways[n][0]}
+            # Parts that aren't in the file are made like the others, from where they cross the metro and on.
+            missing = {n for n in roads if is_missing(lines[n])}
+            made = {n for n in missing if near_metro(lines[n], points)}
+            for n in (more := list(made)):
+                near = {q for p in lines[n] for q in owners[p]} & missing - made
+                made |= near
+                more += near
+            large |= roads - made
             for p in group:
+                if owners[p] <= made:
+                    continue
                 deck = decks.nearest(meters(points[p]), 25)
                 if deck:
                     pins[p] = deck[1]
@@ -204,16 +247,26 @@ def build(elements, streets, old, height, box):
         if not pins:
             pins = {group[0]: max(height(*points[p]) for p in group)}
         index = {p: i for i, p in enumerate(group)}
-        matrix, right = np.zeros((len(group), len(group))), np.zeros(len(group))
-        for p, i in index.items():
-            if p in pins:
-                matrix[i, i], right[i] = 1, pins[p]
-                continue
-            for q, weight in links[p].items():
-                matrix[i, i] += weight
-                matrix[i, index[q]] -= weight
-        for p, z in zip(group, np.linalg.solve(matrix, right)):
-            heights[p] = float(z)
+        for _ in range(2):
+            matrix, right = np.zeros((len(group), len(group))), np.zeros(len(group))
+            for p, i in index.items():
+                if p in pins:
+                    matrix[i, i], right[i] = 1, pins[p]
+                    continue
+                for q, weight in links[p].items():
+                    matrix[i, i] += weight
+                    matrix[i, index[q]] -= weight
+            for p, z in zip(group, np.linalg.solve(matrix, right)):
+                heights[p] = float(z)
+            # Trains have to get through under it.
+            low = {}
+            for p in group if extent <= LARGE_M or not numbers <= large else ():
+                track = metro.nearest(meters(points[p]), 3)
+                if track and track[2] and heights[p] < track[1] + OVER_METRO_M - 0.01:
+                    low[p] = track[1] + OVER_METRO_M
+            if not low:
+                break
+            pins |= low
         if extent <= LARGE_M:
             reach = max(1, extent / 2)
             for p in group:
@@ -292,7 +345,8 @@ def build(elements, streets, old, height, box):
             continue
         walk, tags, _ = ways[number]
         line = [(*meters(points[p]), heights[p]) for p in run]
-        if sum(math.dist(a[:2], b[:2]) for a, b in zip(line, line[1:])) < SMALLEST_M:
+        joined = any(len(owners[p]) > 1 for p in (run[0], run[-1]))
+        if not joined and sum(math.dist(a[:2], b[:2]) for a, b in zip(line, line[1:])) < SMALLEST_M:
             continue
         # On a large bridge the walk is part of the deck already.
         close = [decks.nearest(p[:2], 14) for p in line]
@@ -329,9 +383,55 @@ def build(elements, streets, old, height, box):
         there = sum(any(abs(w[0] * way[0] + w[1] * way[1]) > 0.9 for _, w in new.around(p[:2], 9)) for p, way in spots)
         return there > 0.5 * len(spots)
 
-    kept = [row if row[0] else meet(row, ground, old, decks) for row in old if row[0] < WALK and not (row[0] == ROAD and row[1] > 0 and replaced(row)) and row[1] >= 0]
+    kept = [row if row[0] else meet(row, ground, old, decks) for row in old if row[0] in (METRO, SPAN) or row[0] < WALK and not (row[0] == ROAD and row[1] > 0 and replaced(row)) and row[1] >= 0]
     print(f"{len(rows)} bridges made, {len(kept)} kept of {len(old)}, {len(stubs)} without a street")
-    return join(kept + rows, len(kept), ground, ways), stubs
+    return over_metro(join(kept + rows, len(kept), ground, ways)), stubs
+
+
+# A deck this much too low over a track, or right in it, is lifted, and those around with it.
+LIFT_BELOW_M, LIFT_ABOVE_M, LIFT_FADE_M = 4.6, -2.5, 85
+
+
+def over_metro(rows):
+    """Lifts large bridges where trains go under them, and everything that is part of them there."""
+    tracks = [LineString(spots_of(row)) for row in rows if row[0] == METRO and not in_gamla_stan(row)]
+    tree, spots = STRtree(tracks), []
+    for row in rows:
+        if row[0] != ROAD or row[1] < 0:
+            continue
+        deck = LineString(spots_of(row))
+        for n in tree.query(deck):
+            if deck.crosses(tracks[n]):
+                met = deck.intersection(tracks[n])
+                for p in getattr(met, "geoms", [met]):
+                    p = Point(p.x, p.y)
+                    above = deck.interpolate(deck.project(p)).z - tracks[n].interpolate(tracks[n].project(p)).z
+                    if LIFT_ABOVE_M < above < LIFT_BELOW_M:
+                        spots.append((p.x, p.y, OVER_METRO_M - above))
+    if not spots:
+        return rows
+    print(len(spots), "crossings with the metro lifted, at", {tuple(round(d, 3) for d in degrees(x, y)) for x, y, _ in spots})
+
+    def lift(x, y, z):
+        most = 0
+        for u, v, up in spots:
+            f = max(0, 1 - math.dist((x, y), (u, v)) / LIFT_FADE_M)
+            most = max(most, up * f * f * (3 - 2 * f))
+        return x, y, z + most
+
+    out = []
+    for row in rows:
+        line = spots_of(row)
+        if row[0] == ROAD and any(math.dist(p[:2], s[:2]) < 1500 for p in line for s in spots):
+            fine = [line[0]]
+            for a, b in zip(line, line[1:]):
+                count = max(1, math.ceil(math.dist(a[:2], b[:2]) / 12))
+                fine += [tuple(u + (v - u) * n / count for u, v in zip(a, b)) for n in range(1, count + 1)]
+            lifted = [lift(*p) for p in fine]
+            if any(b[2] - a[2] > 0.01 for a, b in zip(fine, lifted)):
+                row = row_of(*row[:2], lifted)
+        out.append(row)
+    return out
 
 
 ONTO_LAND_M = 3.5

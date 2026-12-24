@@ -32,6 +32,39 @@ const RETRY_MS = 15_000;
 /** How long the ground takes to rise once its heights are in. */
 const RISE_MS = 900;
 
+/**
+ * Where the landmarks have their own level ground (PADS in scripts/rebuilt.py), as west, south, east, north:
+ * around the palace and Riksdagen, and Sergels torg.
+ */
+const HELD: [number, number, number, number][] = [
+  [18.06454, 59.32507, 18.07528, 59.32935],
+  [18.06285, 59.33163, 18.06618, 59.33307],
+];
+
+interface HeightTile {
+  tileID: { canonical: { z: number; x: number; y: number } };
+  dem?: { dim: number; set: (x: number, y: number, height: number) => number };
+}
+/**
+ * Mapbox levels the ground under its landmarks in squares of 40 m, over streets, quays and water.
+ * This keeps it from doing that in the places above (private API: only its leveling sets heights).
+ */
+export function holdGround(map: MapboxMap, source: string): void {
+  map.on("sourcedata", (event) => {
+    const { tileID, dem } = (event as unknown as { tile?: HeightTile }).tile ?? {};
+    if (event.sourceId !== source || !tileID || !dem || Object.hasOwn(dem, "set")) return;
+    const { z, x, y } = tileID.canonical;
+    const held = HELD.map(([west, south, east, north]) => {
+      const [from, to] = [MercatorCoordinate.fromLngLat([west, north]), MercatorCoordinate.fromLngLat([east, south])];
+      const [column, row] = [(at: number) => (at * 2 ** z - x) * dem.dim, (at: number) => (at * 2 ** z - y) * dem.dim];
+      return [column(from.x), row(from.y), column(to.x), row(to.y)] as const;
+    }).filter(([left, top, right, bottom]) => right > 0 && bottom > 0 && left < dem.dim && top < dem.dim);
+    if (!held.length) return;
+    const { set } = dem;
+    dem.set = (column, row, height) => held.some(([left, top, right, bottom]) => column > left && column < right && row > top && row < bottom) ? 0 : set.call(dem, column, row, height);
+  });
+}
+
 /** The square of heights around the view, in meters, row by row from its northwest corner. */
 let heights = new Float32Array(1);
 let west = 0;
@@ -69,13 +102,13 @@ function askFor(z: number, x: number, y: number): Promise<Float32Array> {
 
 let streetsGiven = false;
 /**
- * Tells which streets to lay level, a line (lon, lat, height) the ground is cut down to, and
- * the bridges (lon, lat, height, half the width) it has to stay below; until then there is no ground. The first day's will do.
+ * Tells which streets to lay level, the metro's tracks (lon, lat, height) to lay it under at their own
+ * height, a line (lon, lat, height) the ground is cut down to, and the bridges (lon, lat, height, half the width) it has to stay below; until then there is no ground. The first day's will do.
  */
-export function layStreets(streets: Float32Array[], cut: Float32Array, under: Float32Array): void {
+export function layStreets(streets: Float32Array[], beds: readonly Float32Array[], cut: Float32Array, under: Float32Array): void {
   if (streetsGiven) return;
   streetsGiven = true;
-  worker.postMessage({ streets, cut, under } satisfies GroundRequest, streets.map((street) => street.buffer));
+  worker.postMessage({ streets, beds, cut, under } satisfies GroundRequest, streets.map((street) => street.buffer));
 }
 
 async function loadTile(key: string, x: number, y: number): Promise<void> {

@@ -9,6 +9,7 @@ import type { Light } from "./daylight";
 import { DEEP, isDeep } from "./tunnels";
 
 type Point = [number, number];
+type Vertex = [number, number, number];
 /** A point on a line or path; on a bridge with the deck's height above the sea in meters, in a tunnel with the track's (see DEEP). */
 export type PathPoint = [number, number] | [number, number, number];
 export type Traffic = Mode | "regional";
@@ -21,10 +22,13 @@ interface Stretch {
   reach: number;
   /** Buses this close to its middle, in meters, stay in their lane. */
   inLane: number;
+  /** Half its width in meters, 0 without a deck of its own, and which bridge it's part of. */
+  half: number;
+  deck: number;
 }
 
-/** What a bridge carries: a road, one kind of track, or people. */
-enum Track { Road, Rail, Metro, Tram, Walk, Gold }
+/** What a bridge carries: a road, one kind of track, or people. A span is a bridge below the metro's tracks. */
+enum Track { Road, Rail, Metro, Tram, Walk, Gold, Span }
 const TRACK_OF: Record<Exclude<Traffic, "ferry">, Track> = {
   bus: Track.Road, rail: Track.Rail, regional: Track.Rail, metro: Track.Metro, tram: Track.Tram,
 };
@@ -53,6 +57,10 @@ const THICK_M = 1.6;
 const STEP_UP_M = 0.5;
 const PARAPET_M = 0.9;
 const PILLAR_EVERY_M = 60;
+/** Two bridges are joined where one's side is this far in on the other, and no more than this above or below it. */
+const JOIN_IN_M = 0.3;
+const JOIN_UP_M = 1.2;
+const JOIN_STEP_M = 2.5;
 /** The map's own drawing of a bridge ends this much inside the deck, so roads meeting it aren't taken for it. */
 const FOOTPRINT_INSET_M = 8;
 
@@ -74,22 +82,48 @@ const UNDER_EVERY_M = 4;
 const UNDER_END_M = 0.25;
 const UNDER_M = 1.2;
 const UNDER_FROM_M = 12;
+/** The metro's tracks where they lie on the ground, as lon, lat and height: scripts/tracks.py marks them with this width. */
+const beds: Float32Array[] = [];
+const ON_GROUND = -1;
+/** The rails lie this much above the ground, which is dug out on either side of the track's middle. */
+const BED_M = 0.3;
+const BED_HALF_M = 3;
 /** Where the ground is to stay below the bridges. */
 export const underBridges = (): readonly number[] => under;
+/** What the ground is laid level under, at its height. */
+export const trackBeds = (): readonly Float32Array[] => beds;
 
 export async function loadBridges(): Promise<void> {
   if (faces.length) return;
   const { default: bridges } = await import("./data/bridges.json");
-  for (const [track, width, ...flat] of bridges as number[][]) {
+  const later: (() => void)[] = [];
+  for (const [deck, [track, width, ...flat]] of (bridges as number[][]).entries()) {
     const points: [number, number, number][] = [];
     for (let i = 0; i < flat.length; i += 3) points.push([flat[i]!, flat[i + 1]!, flat[i + 2]!]);
     const length = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
     const reach = track === Track.Tram && length > LONG_M ? SNAP_LONG_M : SNAP_M;
-    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width!) / 2) }));
+    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width!) / 2), half: Math.max(0, width!) / 2, deck }));
     if (track === Track.Road || track! >= Track.Walk) clearUnder(points, Math.abs(width!) / 2);
-    // Those at Gamla stan are drawn with the station (stations.ts).
-    if (width) build(points, width, track === Track.Road ? "deck" : track! >= Track.Walk ? "walk" : "track", track === Track.Gold ? "gold" : "side");
+    if (track === Track.Metro) {
+      if (width === ON_GROUND) layBed(points);
+      continue;
+    }
+    later.push(() => build(points, width!, track === Track.Road ? "deck" : track === Track.Walk || track === Track.Gold ? "walk" : "track", track === Track.Gold ? "gold" : "side", deck));
   }
+  // Once all are known: a parapet stops where another bridge joins.
+  for (const make of later) make();
+}
+
+function layBed(points: [number, number, number][]): void {
+  beds.push(Float32Array.from(points.flatMap(([lon, lat, z]) => [lon, lat, z - BED_M])));
+  points.slice(1).forEach((b, i) => {
+    const a = points[i]!;
+    const pieces = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT) / UNDER_EVERY_M));
+    for (let n = 0; n < pieces; n++) {
+      const f = n / pieces;
+      under.push(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f - BED_M, -BED_HALF_M);
+    }
+  });
 }
 
 function clearUnder(points: [number, number, number][], half: number): void {
@@ -145,7 +179,7 @@ function shorten(points: [number, number, number][]): [number, number, number][]
 }
 
 /** The deck's surface, sides, underside and pillars. One with a negative width lies on another deck: only its surface shows. */
-function build(points: [number, number, number][], width: number, surface: Part, sides: Part): void {
+function build(points: [number, number, number][], width: number, surface: Part, sides: Part, deck: number): void {
   const half = Math.abs(width) / 2;
   const edges = edgesOf(points, half);
   const inner = edgesOf(shorten(shorten(points)), half);
@@ -176,7 +210,9 @@ function build(points: [number, number, number][], width: number, surface: Part,
     face(surface, [...a.left, a.z], [...b.left, b.z], [...b.right, b.z], [...a.right, a.z]);
     face("pillar", [...a.left, a.z - THICK_M], [...b.left, b.z - THICK_M], [...b.right, b.z - THICK_M], [...a.right, a.z - THICK_M]);
     for (const side of ["left", "right"] as const) {
-      wall(sides, a[side], b[side], a.z + PARAPET_M, b.z + PARAPET_M, a.z - THICK_M, b.z - THICK_M);
+      for (const [from, to] of freeStretches([...a[side], a.z], [...b[side], b.z], deck)) {
+        wall(sides, [from[0], from[1]], [to[0], to[1]], from[2] + PARAPET_M, to[2] + PARAPET_M, from[2] - THICK_M, to[2] - THICK_M);
+      }
     }
     const [p, q] = [points[i - 1]!, points[i]!];
     const [east, north] = [(q[0] - p[0]) * M_LON, (q[1] - p[1]) * M_LAT];
@@ -194,6 +230,33 @@ function build(points: [number, number, number][], width: number, surface: Part,
     }
     sincePillar -= length;
   }
+}
+
+/** The parts of a bridge's side that aren't on another bridge as high: there, one drives from the one to the other. */
+function freeStretches(a: Vertex, b: Vertex, deck: number): [Vertex, Vertex][] {
+  const pieces = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT) / JOIN_STEP_M));
+  const at = (f: number) => a.map((v, i) => v + (b[i]! - v) * f) as Vertex;
+  const out: [Vertex, Vertex][] = [];
+  let from = -1;
+  for (let n = 0; n <= pieces; n++) {
+    const free = n < pieces && !isJoined(at((n + 0.5) / pieces), deck);
+    if (free && from < 0) from = n;
+    if (free || from < 0) continue;
+    out.push([at(from / pieces), at(n / pieces)]);
+    from = -1;
+  }
+  return out;
+}
+
+function isJoined([lon, lat, z]: Vertex, own: number): boolean {
+  return (cells.get(cellOf(Math.floor(lon / CELL_LON), Math.floor(lat / CELL_LAT))) ?? []).some(({ a, b, half, deck }) => {
+    if (deck === own || half === 0) return false;
+    const [dx, dy] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
+    const [px, py] = [(lon - a[0]) * M_LON, (lat - a[1]) * M_LAT];
+    const along = (px * dx + py * dy) / (dx * dx + dy * dy || 1);
+    if (along < 0 || along > 1 || Math.hypot(px - dx * along, py - dy * along) > half - JOIN_IN_M) return false;
+    return Math.abs(a[2] + (b[2] - a[2]) * along - z) < JOIN_UP_M;
+  });
 }
 
 interface Found {
@@ -245,6 +308,9 @@ export function onDeck(point: PathPoint, kind: Traffic): PathPoint {
   return deck ? [point[0], point[1], deck.point[2]] : point;
 }
 
+/** Whether a street goes over a point, or passes within some meters of it on a bridge. */
+export const streetOver = (point: Point, meters: number): boolean => nearest(point, "bus", meters) !== null;
+
 /** A point of a line laid on bridges. */
 interface Laid {
   share: number;
@@ -280,11 +346,11 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
 }
 
 type RGB = [number, number, number];
-/** Road decks have the color the map's streets get in each light. */
+/** Road decks have the color the map's streets get in each light, in the sun. */
 const COLORS: Record<Light, Record<Part, RGB>> = {
   day: { deck: [163, 161, 164], track: [222, 224, 228], walk: [202, 200, 194], gold: [206, 172, 98], side: [205, 208, 213], pillar: [188, 192, 198] },
   night: { deck: [83, 84, 93], track: [42, 45, 55], walk: [36, 39, 54], gold: [92, 78, 54], side: [66, 70, 84], pillar: [34, 36, 45] },
-  dawn: { deck: [142, 136, 137], track: [208, 194, 184], walk: [204, 184, 161], gold: [204, 163, 92], side: [192, 180, 172], pillar: [174, 161, 153] },
+  dawn: { deck: [165, 153, 146], track: [208, 194, 184], walk: [204, 184, 161], gold: [204, 163, 92], side: [192, 180, 172], pillar: [174, 161, 153] },
   dusk: { deck: [96, 93, 101], track: [58, 57, 69], walk: [63, 57, 69], gold: [122, 100, 68], side: [84, 81, 97], pillar: [48, 47, 60] },
 };
 

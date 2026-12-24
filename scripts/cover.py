@@ -4,7 +4,7 @@ that the map has nothing for, as GeoJSON. Needs numpy, shapely and dwebp.
     python scripts/cover.py tiles/ area.json water-*.json
 
 Rock is where the ground is steeper than anything grows on (the elevation tiles of streets.py).
-Paved are the quays along Stadsgården, from the water to Stadsgårdsleden, and the new Slussen:
+A district has no yards to speak of, and is paved between its houses and parks. Paved are the quays along Stadsgården, from the water to Stadsgårdsleden, and the new Slussen:
 area.json is an Overpass answer with the ways there and the outline of Nya Slussen.
 """
 import json
@@ -14,6 +14,7 @@ import numpy as np
 from shapely.geometry import LineString, Polygon, box, mapping
 from shapely.ops import polygonize, unary_union
 
+import rebuilt
 import slussen
 import streets
 import water
@@ -28,8 +29,18 @@ STADSGARDEN = (18.0728, 59.3165, 18.0905, 59.3206)
 # From the shore to the street, at most.
 QUAY_M = 110
 NYA_SLUSSEN = 15763966
-# All of slussen.py's ground, which has walls and no rock.
-REBUILT = Polygon([(lon * M[0], lat * M[1]) for lon, lat in (slussen.degrees(*p) for p in slussen.REGION.exterior.coords)])
+# Gamla stan with the islands beside it, and the offices and shops around Sergels torg.
+DISTRICTS = [
+    [(18.0600, 59.3212), (18.0600, 59.3262), (18.0640, 59.3284), (18.0700, 59.3296), (18.0730, 59.3290), (18.0760, 59.3272), (18.0790, 59.3240), (18.0745, 59.3203), (18.0690, 59.3203), (18.0660, 59.3222)],
+    [(18.0622, 59.3292), (18.0560, 59.3338), (18.0660, 59.3372), (18.0702, 59.3335), (18.0695, 59.3298)],
+]
+# The rebuilt ground has walls and no rock, and at Slussen all of it is paved.
+REBUILT = [Polygon([(lon * M[0], lat * M[1]) for lon, lat in rebuilt.outline(site).exterior.coords]) for site in rebuilt.SITES]
+SLUSSEN = REBUILT[rebuilt.SITES.index(slussen)]
+
+
+def meters_of(ring):
+    return [(lon * M[0], lat * M[1]) for lon, lat in ring]
 
 
 def meters(line):
@@ -50,7 +61,7 @@ def rocks(height, shores, lanes):
     rock = unary_union(cells).buffer(5).buffer(-8).buffer(9)
     area = box(west, south, east, north)
     near = unary_union([line.intersection(area).buffer(5.5) for line in lanes if line.intersects(area)])
-    return rock.difference(near).difference(lines(shores).intersection(area).buffer(16)).difference(REBUILT.buffer(6)).buffer(-1).buffer(1).simplify(1.2)
+    return rock.difference(near).difference(lines(shores).intersection(area).buffer(16)).difference(unary_union(REBUILT).buffer(6)).buffer(-1).buffer(1).simplify(1.2)
 
 
 def lines(shores):
@@ -71,7 +82,7 @@ def paved(elements, shores):
         if not inner.is_empty and not outer.is_empty and 0 < outer.bounds[3] - inner.bounds[1] < QUAY_M:
             quays.append(box(left + (n - 0.5) * CELL_M, inner.bounds[1], left + (n + 0.5) * CELL_M, outer.bounds[3]))
     sites = [p for e in elements if e["id"] == NYA_SLUSSEN for p in polygonize(unary_union([LineString(meters(m["geometry"])) for m in e["members"] if m.get("role") == "outer" and "geometry" in m]))]
-    return unary_union([*quays, *sites, street.buffer(9), REBUILT]).buffer(1).simplify(0.8)
+    return unary_union([*quays, *sites, street.buffer(9), SLUSSEN]).buffer(1).simplify(0.8)
 
 
 def main(folder, area, *files):
@@ -79,7 +90,7 @@ def main(folder, area, *files):
     shores, _ = water.shores(files)
     lanes = [LineString(meters(e["geometry"])) for e in elements if e.get("tags", {}).get("highway") in streets.LARGE | streets.SMALL and "geometry" in e]
     features = []
-    for kind, shape in (("rock", rocks(streets.heights_from(folder), shores, lanes)), ("paved", paved(elements, shores))):
+    for kind, shape in (("rock", rocks(streets.heights_from(folder), shores, lanes)), ("paved", paved(elements, shores)), ("district", unary_union([Polygon(meters_of(ring)) for ring in DISTRICTS]))):
         for part in getattr(shape, "geoms", [shape]):
             if part.area < SMALLEST_M2:
                 continue

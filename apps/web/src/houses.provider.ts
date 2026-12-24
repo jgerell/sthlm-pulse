@@ -11,6 +11,7 @@ import Pbf from "pbf";
 import STYLES from "./data/house-styles.json";
 import READY from "./data/house-tiles.json";
 import YEARS from "./data/house-years.json";
+import OWN from "./data/own-houses.json";
 import { askGround } from "./groundChannel";
 import { GROUND_ZOOM, sample } from "./leveling";
 
@@ -141,6 +142,21 @@ function readReady(data: ArrayBuffer): House[] {
   return [...houses.values()];
 }
 
+/** Leaves out the houses that city.ts has models of its own for. */
+function withoutOwn(houses: House[], x: number, y: number): House[] {
+  const spots = OWN.map(({ at: [lon, lat] }): Point => {
+    const sin = Math.sin((lat! * Math.PI) / 180);
+    return [((lon! / 360 + 0.5) * 2 ** Z - x) * EXTENT, ((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * 2 ** Z - y) * EXTENT];
+  }).filter((p) => p.every((at) => at > 0 && at < EXTENT));
+  if (!spots.length) return houses;
+  const covers = (ring: Point[], [u, v]: Point) => ring.reduce((inside, b, i) => {
+    const a = ring[(i || ring.length) - 1]!;
+    return (a[1] > v) !== (b[1] > v) && u < a[0] + ((b[0] - a[0]) * (v - a[1])) / (b[1] - a[1]) ? !inside : inside;
+  }, false);
+  const own = new Set(houses.filter((house) => spots.some((spot) => covers(house.ring, spot))).map((house) => house.id));
+  return houses.filter((house) => !own.has(house.id) && !(house.on !== undefined && own.has(house.on)));
+}
+
 /** Stands the houses on the ground, which ground.ts has a height of every 5 m. */
 async function raise(houses: House[], ground: string, x: number, y: number): Promise<House[]> {
   const share = 2 ** (Z - GROUND_ZOOM);
@@ -228,7 +244,7 @@ export default class HouseTiles {
     if (!response.ok) throw new Error(`Houses ${Z}/${x}/${y}: ${response.status}`);
     const data = await response.arrayBuffer();
     if (ready && !ground) return { data };
-    const houses = ready ? readReady(data) : readHouses(data, x, y);
+    const houses = withoutOwn(ready ? readReady(data) : readHouses(data, x, y), x, y);
     return { data: writeTile(ground && houses.length ? await raise(houses, ground, x, y).catch(() => houses) : houses) };
   }
 }

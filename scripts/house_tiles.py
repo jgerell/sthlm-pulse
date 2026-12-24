@@ -38,9 +38,12 @@ SHAPES = {"gabled": "gabled", "hipped": "hipped", "half-hipped": "hipped", "mans
 BLOCKY = {"office", "commercial", "retail", "industrial", "warehouse", "hotel", "hospital", "parking", "garage", "garages", "supermarket", "school", "university", "sports_hall", "train_station", "transportation", "roof", "service"}
 SMALL = {"ship": 5, "boat": 4, "houseboat": 4, "garage": 3, "garages": 3, "shed": 3, "hut": 3, "carport": 3, "roof": 4, "kiosk": 3.5, "service": 4, "house": 6.5, "detached": 6.5, "terrace": 6.5, "semidetached_house": 6.5, "church": 15}
 
-# What OpenStreetMap doesn't say: Mälarterrassen at Slussen is two low glass houses with plants on the roof.
+# What OpenStreetMap doesn't say: Mälarterrassen at Slussen is two low glass houses with plants on the roof,
+# and at Sergels torg Kulturhuset is of concrete, with its glass front in sergel.py, and the way to the metro a low pavilion.
 GLASS_HOUSE = {"height": "4.6", "building:levels": "1", "building:colour": "#9db4c0", "roof:shape": "flat", "roof:material": "grass"}
-TOLD = {1391913204: GLASS_HOUSE, 1391913205: GLASS_HOUSE}
+TOLD = {1391913204: GLASS_HOUSE, 1391913205: GLASS_HOUSE,
+        40859302: {"height": "23", "building:levels": "5", "building:colour": "#c9c5bb", "roof:shape": "flat", "roof:material": "tar_paper"},
+        40859304: {"height": "4.2", "building:levels": "1", "building:colour": "#9db4c0", "roof:shape": "flat", "roof:material": "metal"}}
 
 # The register's words, for plaster; brick and wood have their own reds and browns.
 SPOKEN = {"Gul": ["#e8c67c", "#e3b968", "#ecd598"], "Röd": ["#c47a62", "#b96c56"], "Beige": ["#e4d3b0", "#dcc8a2", "#e9dcc0"], "Brun": ["#b08a6a", "#a37a5c", "#bd9a78"],

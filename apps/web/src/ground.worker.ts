@@ -1,13 +1,13 @@
 // Fetches and levels the elevation tiles off the main thread, so the map never
 // stutters for it. See ground.ts.
 import allStreets from "./data/streets.bin?url";
-import slussen from "./data/slussen.bin?url";
+import rebuiltGround from "./data/rebuilt.bin?url";
 import shoreline from "./data/water.bin?url";
 import { CLOSE_ZOOM, flood, GROUND_MARGIN, GROUND_ZOOM, LAND_ZOOM, layGround, levelLand, MARGIN, putRebuilt, refine, sample, STREET_REACH, withWater, type ChannelReply, type ChannelRequest, type Ground, type Land, type Rebuilt, type Street } from "./leveling";
 
 export type GroundRequest =
-  /** The timetable's streets and tracks as lon, lat pairs, what the ground is cut down to as lon, lat, height, and what it stays below as lon, lat, height, half the width in meters. Tiles wait for them. */
-  | { streets: Float32Array[]; cut: Float32Array; under: Float32Array }
+  /** The timetable's streets and tracks as lon, lat pairs, the metro's tracks as lon, lat, height, what the ground is cut down to as lon, lat, height, and what it stays below as lon, lat, height, half the width in meters. Tiles wait for them. */
+  | { streets: Float32Array[]; beds: readonly Float32Array[]; cut: Float32Array; under: Float32Array }
   /** Where ground.provider.ts asks for tiles. */
   | { channel: string }
   | { id: number; z: number; x: number; y: number };
@@ -158,6 +158,12 @@ interface Line {
   minor: boolean;
 }
 
+const bedLine = (bed: Float32Array): Line => ({
+  points: bed.filter((_, i) => i % 3 !== 2),
+  heights: Array.from(bed.filter((_, i) => i % 3 === 2)),
+  minor: false,
+});
+
 /** Every street of the city, as scripts/streets.py wrote them. */
 async function fetchStreets(): Promise<Line[]> {
   const { next, more } = await fetchNumbers(allStreets);
@@ -213,9 +219,14 @@ function readShores(next: () => number): Shores {
 /** Without them the heights tell where the water is. */
 const shores = fetchShores().catch((): [Shores, Shores, Shores] => [() => undefined, () => undefined, () => undefined]);
 
-/** Slussen as scripts/slussen.py wrote it. */
-async function fetchRebuilt(): Promise<Rebuilt> {
-  const { next } = await fetchNumbers(slussen);
+/** The places whose ground scripts/rebuilt.py has worked out. */
+async function fetchRebuilt(): Promise<Rebuilt[]> {
+  const { next, more } = await fetchNumbers(rebuiltGround);
+  const places: Rebuilt[] = [];
+  while (more()) places.push(readRebuilt(next));
+  return places;
+}
+function readRebuilt(next: () => number): Rebuilt {
   const [left, top, columns, rows] = [next(), next(), next(), next()] as const;
   const heights = new Float32Array(columns * rows).fill(NaN);
   const inside: number[] = [];
@@ -236,7 +247,7 @@ async function fetchRebuilt(): Promise<Rebuilt> {
 /** The step of its heights, in meters. */
 const STEP_REBUILT = 0.05;
 /** Without it the elevation model's own heights stand. */
-const rebuilt = fetchRebuilt().catch(() => undefined);
+const rebuilt = fetchRebuilt().catch(() => []);
 
 /** Without them the streets with traffic still lie level. */
 const others = fetchStreets().catch(() => []);
@@ -313,8 +324,7 @@ const laidTile = remember(async (_, x, y): Promise<Ground> => {
   const [left, top, size] = [x * SIZE - GROUND_MARGIN, y * SIZE - GROUND_MARGIN, LAID_SIZE];
   const low = (await shores)[1](left, top, size);
   const ground = layGround(land, start(x), start(y), size, here, cut, underIn.get(`${x}/${y}`) ?? [], left, top, low);
-  const by = await rebuilt;
-  if (by) putRebuilt(ground, by, left * CLOSER, top * CLOSER, size, CLOSER, cut);
+  for (const by of await rebuilt) putRebuilt(ground, by, left * CLOSER, top * CLOSER, size, CLOSER, cut);
   return ground;
 }, 12);
 const LAID_SIZE = SIZE + GROUND_MARGIN * 2;
@@ -331,8 +341,7 @@ async function closeTile(x: number, y: number): Promise<Float32Array> {
     return Float32Array.from({ length: SIZE * SIZE }, (_, i) => sample(flooded, LAID_SIZE, fromColumn + (i % SIZE) / CLOSER, fromRow + Math.floor(i / SIZE) / CLOSER));
   }
   const close = refine(ground, LAID_SIZE, fromColumn, fromRow, SIZE, CLOSER, low);
-  const by = await rebuilt;
-  if (by) putRebuilt(close, by, x * SIZE, y * SIZE, SIZE, 1);
+  for (const by of await rebuilt) putRebuilt(close, by, x * SIZE, y * SIZE, SIZE, 1);
   return flood(close);
 }
 
@@ -354,7 +363,7 @@ self.onmessage = async ({ data }: MessageEvent<GroundRequest>) => {
   if ("streets" in data) {
     takeCut(data.cut);
     takeUnder(data.under);
-    return takeStreets(await others, data.streets);
+    return takeStreets([...await others, ...data.beds.map(bedLine)], data.streets);
   }
   if ("channel" in data) return openChannel(data.channel);
   const { id, z, x, y } = data;

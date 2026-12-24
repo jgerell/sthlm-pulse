@@ -275,7 +275,7 @@ export function layGround(land: Land, column: number, row: number, size: number,
 /** The ground with its water, which lies dead flat. */
 export const flood = ({ dry, level, wet }: Ground): Float32Array => dry.map((height, i) => height + (level[i]! - height) * wet[i]!);
 
-/** A place whose ground has been worked out by itself (scripts/slussen.py), in samples of CLOSE_ZOOM. */
+/** A place whose ground has been worked out by itself (scripts/rebuilt.py), in samples of CLOSE_ZOOM. */
 export interface Rebuilt {
   left: number;
   top: number;
@@ -283,9 +283,11 @@ export interface Rebuilt {
   rows: number;
   /** NaN outside it. */
   heights: Float32Array;
-  /** West of the line between these samples (x, y, x, y) the water is Mälaren's, east of it the sea's. */
+  /** West of the line between these samples (x, y, x, y) the water is Mälaren's, east of it the sea's. All zeros where the only water is a fountain. */
   sea: number[];
 }
+/** A fountain has its water in its own model, so the ground's lies this far below the edge. */
+const BASIN_M = 0.6;
 /** It takes over from the ground around it within this many samples. */
 const REBUILT_FADE = 4;
 /** On the coarser ground its levels reach this many samples out from their edge, so that traffic along a wall doesn't sink into it. */
@@ -321,6 +323,7 @@ export function putRebuilt({ dry, level }: Ground, rebuilt: Rebuilt, left: numbe
   if (lastColumn <= 0 || lastRow <= 0 || firstColumn >= size || firstRow >= size) return;
   if (!fades.has(rebuilt)) fades.set(rebuilt, fadeOf(rebuilt));
   const fade = fades.get(rebuilt)!;
+  const hasSea = rebuilt.sea.some(Boolean);
   const onBed = (x: number, y: number) => bed.some((at, i) => i % 3 === 0 && Math.hypot(at - x, bed[i + 1]! - y) < REBUILT_BED);
   for (let row = Math.max(0, firstRow); row < Math.min(size, lastRow); row++) {
     for (let column = Math.max(0, firstColumn); column < Math.min(size, lastColumn); column++) {
@@ -338,7 +341,7 @@ export function putRebuilt({ dry, level }: Ground, rebuilt: Rebuilt, left: numbe
       }
       const i = row * size + column;
       dry[i] = dry[i]! + (height - dry[i]!) * share;
-      level[i] = (x - ax!) * (by! - ay!) - (y - ay!) * (bx! - ax!) > 0 ? MALAREN : 0;
+      level[i] = !hasSea ? height - BASIN_M : (x - ax!) * (by! - ay!) - (y - ay!) * (bx! - ax!) > 0 ? MALAREN : 0;
     }
   }
 }

@@ -147,6 +147,8 @@ export const DECK_M = 2.9;
 
 /** Rails are laid evenly over uneven ground: the height at a point is an average along the track. */
 function railHeight(path: PathPoint[], at: { index: number; point: PathPoint }, meters: number, kind?: Traffic): number {
+  // The metro's have their real height, already even (scripts/tracks.py).
+  if (kind === "metro") return surfaceAt(walk(path, at, meters), kind);
   const samples = [-70, -35, 0, 35, 70].map((d) => surfaceAt(walk(path, at, meters + d), kind));
   return Math.max(samples[2]!, samples.reduce((sum, h) => sum + h, 0) / samples.length);
 }
