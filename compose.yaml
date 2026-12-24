@@ -4,7 +4,10 @@
 
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:?Add the Mapbox token to .env}
     env_file: .env
     environment:
       API_PORT: "4280"

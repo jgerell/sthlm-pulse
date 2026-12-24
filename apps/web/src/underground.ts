@@ -2,11 +2,12 @@
 // painted over and the camera follows behind the train through the rock, at the
 // height the tracks really have. The tunnel is a mesh built around the train as it
 // goes: a lit rock vault with two tracks, which opens up into a hall at stations.
-import type { CustomLayerInterface } from "maplibre-gl";
+import type { CustomLayerInterface } from "mapbox-gl/esm";
 import { onDeck } from "./bridges";
 import { groundScale, groundVersion, trueHeight } from "./ground";
 import type { Mesh } from "./models";
 import type { PlacedCar } from "./ride";
+import { addSign, Faces, mouths as sharedMouths, signHalf, signPicture } from "./stations";
 import { DEEP, isDeep } from "./tunnels";
 import { locate, type Travel } from "./trips";
 
@@ -17,8 +18,11 @@ type Vec = [number, number, number];
 const M_LAT = 40.03e6 / 360;
 const metersEast = (lat: number) => M_LAT * Math.cos((lat * Math.PI) / 180);
 
-/** The scene is drawn this far above its real height, clear of the hills: MapLibre's camera can't go into the ground. */
-export const LIFT_M = 150;
+/**
+ * The scene is lifted up over the ground, since Mapbox's camera can't go into it, but
+ * the tracks no further than this: what's near the camera is cut off, and more so high up.
+ */
+const OVER_GROUND_M = 18;
 
 /** Trains run on the left; the other track is this far to the right, for models 1.4 times their size. */
 const OTHER_TRACK_M = 5;
@@ -32,19 +36,6 @@ const LONGEST_CUT_M = 120;
 const ROAD_IN_THE_WAY_M = 16;
 /** Outside a mouth the ground's own height takes over within this distance. */
 const APRON_M = 45;
-
-/**
- * Tunnels that start right by a platform, whatever the height data says: Slussen is
- * roofed over, and the next tunnel comes straight after Gamla stan. Each has the
- * station, the one across the open stretch, and how far from the first the mouth is:
- * past the platform, and at Gamla stan past the camera behind a standing train too.
- */
-const SLUSSEN = [18.0721, 59.3197] as const;
-const GAMLA_STAN = [18.0669, 59.3234] as const;
-const BY_PLATFORM = [
-  { station: SLUSSEN, across: GAMLA_STAN, away: 125, reach: 700, roofed: true },
-  { station: GAMLA_STAN, across: SLUSSEN, away: 140, reach: 900, roofed: false },
-];
 
 /** A path by distance along it. */
 interface Track {
@@ -68,6 +59,8 @@ interface Mouth {
   /** 1 when the tunnel lies ahead of it, -1 when behind. */
   inward: 1 | -1;
   portal?: TunnelPiece;
+  /** One of those at Gamla stan, for four tracks and drawn with the station. */
+  shared?: boolean;
 }
 
 const known = new WeakMap<Travel["path"], Track>();
@@ -97,7 +90,7 @@ function trackOf({ path, timestamps }: Travel): Track {
   for (let i = 1; i < path.length; i++) {
     if (track.deep[i] !== track.deep[i - 1]) track.mouths.push(track.deep[i] ? { s: at[i]!, from: at[i]!, level: 0, inward: 1 } : { s: at[i - 1]!, from: at[i - 1]!, level: 0, inward: -1 });
   }
-  const placed = mouthsByPlatforms(track);
+  const placed = placeShared(track);
   for (const mouth of track.mouths) {
     // In the height data a mouth is often still inside the hill: the tunnel goes on to where the ground is clear.
     const { s, inward } = mouth;
@@ -112,10 +105,10 @@ function trackOf({ path, timestamps }: Travel): Track {
           return !(over > 1 && over < ROAD_IN_THE_WAY_M);
         });
     };
-    const byPlatform = placed.get(mouth);
-    let d = byPlatform === undefined ? 0 : (s - byPlatform) * inward;
-    while (byPlatform === undefined && d < LONGEST_CUT_M && !clear(d) && !spotAt(track, outside(d + 45)).deep) d += 3;
-    moved.push({ ...mouth, s: outside(d), from: s, level: levelFrom(Math.max(0, d)) });
+    const known = placed.get(mouth);
+    let d = known === undefined ? 0 : (s - known) * inward;
+    while (known === undefined && d < LONGEST_CUT_M && !clear(d) && !spotAt(track, outside(d + 45)).deep) d += 3;
+    moved.push({ ...mouth, s: outside(d), from: s, level: levelFrom(Math.max(0, d)), shared: known !== undefined });
   }
   track.mouths = moved;
   for (const { s, from, level, inward } of track.mouths) {
@@ -133,22 +126,17 @@ function trackOf({ path, timestamps }: Travel): Track {
   return track;
 }
 
-/** Where the mouths beside a platform go. */
-function mouthsByPlatforms(track: Track): Map<Mouth, number> {
+/** The mouths that are drawn with Gamla stan's station, and where they are along the track. */
+function placeShared(track: Track): Map<Mouth, number> {
   const placed = new Map<Mouth, number>();
-  const stopBy = ([lon, lat]: readonly [number, number]) => track.stops.find((s) => {
-    const here = spotAt(track, s);
-    return Math.hypot((here.lon - lon) * metersEast(lat), (here.lat - lat) * M_LAT) < 90;
-  });
-  for (const { station, across, away, reach, roofed } of BY_PLATFORM) {
-    const [stop, other] = [stopBy(station), stopBy(across)];
-    if (stop === undefined || other === undefined) continue;
-    const toOther = Math.sign(other - stop);
-    // The tunnel lies away from the other station.
+  const end = track.at[track.at.length - 1]!;
+  for (const { at, toward } of sharedMouths) {
+    const [s, open] = [nearestOn(track, at, 0, end), nearestOn(track, toward, 0, end)];
+    if (s === null || open === null) continue;
     const near = track.mouths
-      .filter((mouth) => mouth.inward === -toOther && Math.abs(mouth.s - stop) < reach)
-      .sort((a, b) => Math.abs(a.s - stop) - Math.abs(b.s - stop))[0];
-    if (near) placed.set(near, stop + toOther * (roofed ? away : -away));
+      .filter((mouth) => mouth.inward === Math.sign(s - open) && Math.abs(mouth.s - s) < 150)
+      .sort((a, b) => Math.abs(a.s - s) - Math.abs(b.s - s))[0];
+    if (near) placed.set(near, s);
   }
   return placed;
 }
@@ -278,10 +266,19 @@ const rough = (n: number, k: number) => { const x = Math.sin(n * 127.1 + k * 311
 
 export interface TunnelPiece {
   mesh: Mesh;
+  /** What's on it, when it's a station's signs. */
+  picture?: HTMLCanvasElement;
   position: [number, number, number];
 }
 
-function buildPiece(track: Track, from: number, to: number, trainLength: number, tint: RGB, outside: Outside): TunnelPiece {
+/** The station at a place, if there is one. */
+export type NameAt = (lon: number, lat: number) => string | undefined;
+
+/** A hall has its name once on each wall, this far in and so many times the size of an outdoor sign, to be read from behind the train. */
+const NAME_IN_M = 22;
+const NAME_SCALE = 2.4;
+
+function buildPiece(track: Track, from: number, to: number, trainLength: number, tint: RGB, outside: Outside, nameAt: NameAt): TunnelPiece[] {
   const origin = spotAt(track, (from + to) / 2);
   const perLon = metersEast(origin.lat);
   const positions: number[] = [];
@@ -415,7 +412,21 @@ function buildPiece(track: Track, from: number, to: number, trainLength: number,
     }
   }
 
-  return { position: [origin.lon, origin.lat, LIFT_M], mesh: meshOf(positions, colors) };
+  const position: Vec = [origin.lon, origin.lat, 0];
+  const pieces: TunnelPiece[] = [{ position, mesh: meshOf(positions, colors) }];
+  for (const at of stops) {
+    const { lon, lat } = spotAt(track, at);
+    const name = nameAt(lon, lat);
+    if (!name) continue;
+    const signs = new Faces();
+    const middle = at - platform + NAME_IN_M;
+    if (middle < from || middle > to) continue;
+    for (const wall of [MIDDLE_M - HALL.half + 0.9, MIDDLE_M + HALL.half - 0.9]) {
+      addSign(signs, (along, side, up) => place(middle + along * NAME_SCALE, wall + side, 5.4 + up * NAME_SCALE), signHalf(name), "along");
+    }
+    pieces.push({ position, mesh: signs.mesh(), picture: signPicture(name) });
+  }
+  return pieces;
 }
 
 function meshOf(positions: number[], colors: number[]): Mesh {
@@ -431,25 +442,37 @@ function meshOf(positions: number[], colors: number[]): Mesh {
   };
 }
 
-/** The tunnel around one ridden train. */
-export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
+/** The tunnel around one ridden train. The metro's lines are its real tracks, so its trains stay on them in the open. */
+export function createTunnel(trainLength: number, color: RGB, seen: Outside, onTracks: boolean, nameAt: NameAt) {
   const tint: RGB = [color[0] / 255, color[1] / 255, color[2] / 255];
   // The mesh is drawn at this share of its colors.
   const bright = (rgb: RGB) => rgb.map((c) => c / 255 / MESH_LIGHT) as unknown as RGB;
   const outside = { sky: bright(seen.sky), ground: bright(seen.ground) };
   /** What was last built, and for where. */
   let piece: { path: Travel["path"]; from: number; data: TunnelPiece[] } | null = null;
+  /** How far above its real height the scene is drawn right now. */
+  let lift = 0;
+  const lifted = (pieces: TunnelPiece[]) => pieces.map(({ position: [lon, lat], ...rest }): TunnelPiece => ({ ...rest, position: [lon, lat, lift] }));
   return {
+    /** Lifts the scene over the ground by the camera, and says how far. */
+    rise(travel: Travel, t: number, distance: number): number {
+      const track = trackOf(travel);
+      const s = progress(travel, track, t);
+      if (s === null) return lift;
+      const behind = cameraAt(s, trainLength, distance);
+      const { lon, lat } = spotAt(track, behind);
+      return (lift = Math.max(0, trueHeight(...mercator(lon, lat)) * groundScale()) + OVER_GROUND_M - levelAt(track, behind));
+    },
     /** The stretch of tunnel to draw at time t. */
     pieces(travel: Travel, t: number): TunnelPiece[] {
       const track = trackOf(travel);
       const s = progress(travel, track, t);
-      if (s === null) return piece?.data ?? [];
+      if (s === null) return lifted(piece?.data ?? []);
       const from = s - trainLength / 2 - BEHIND_M;
       if (piece?.path !== travel.path || Math.abs(from - piece.from) > REBUILD_M) {
-        piece = { path: travel.path, from, data: [buildPiece(track, from, from + BEHIND_M + trainLength + AHEAD_M, trainLength, tint, outside)] };
+        piece = { path: travel.path, from, data: buildPiece(track, from, from + BEHIND_M + trainLength + AHEAD_M, trainLength, tint, outside, nameAt) };
       }
-      return piece.data;
+      return lifted(piece.data);
     },
     /** Puts the cars near the ridden train on the tunnel's two tracks; those elsewhere are left out. */
     place(cars: PlacedCar[], travel: Travel, t: number): PlacedCar[] {
@@ -458,7 +481,8 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
       if (s === null) return [];
       return cars.flatMap((car) => {
         const along = nearestOn(track, car.position, s - trainLength / 2 - BEHIND_M, s + trainLength + AHEAD_M);
-        return along === null ? [] : [put(track, car, along, 1, LIFT_M)];
+        if (along === null || (onTracks && !sharesTunnel(track, car, along))) return [];
+        return [put(track, car, along, 1, lift)];
       });
     },
     /** Where the tunnel's camera is, behind the train and over the space between the tracks. */
@@ -466,7 +490,7 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
       const track = trackOf(travel);
       const s = progress(travel, track, t);
       if (s === null) return null;
-      const behind = s - trainLength / 2 - 24 * Math.min(1.8, distance);
+      const behind = cameraAt(s, trainLength, distance);
       const deep = isDeepAt(track, behind);
       const away = deep ? 0 : Math.min(...track.mouths.map((mouth) => Math.abs(mouth.s - behind)));
       const weight = 1 - smooth((away - 10) / DESCENT_M);
@@ -488,7 +512,7 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
       const track = trackOf(travel);
       const s = progress(travel, track, t);
       if (s === null) return [];
-      return track.mouths.filter((mouth) => Math.abs(mouth.s - s) < PORTALS_WITHIN_M).map((mouth) => (mouth.portal ??= buildPortal(track, mouth)));
+      return track.mouths.filter((mouth) => !mouth.shared && Math.abs(mouth.s - s) < PORTALS_WITHIN_M).map((mouth) => (mouth.portal ??= buildPortal(track, mouth)));
     },
     /** Whether a car on a track beside the ridden train's is in the tunnel with it, out of sight from the open. */
     hides(car: PlacedCar, travel: Travel, t: number): boolean {
@@ -507,13 +531,21 @@ export function createTunnel(trainLength: number, color: RGB, seen: Outside) {
       if (s === null || !track.mouths.length) return null;
       const along = nearestOn(track, car.position, s - 1200, s + 1200);
       if (along === null) return null;
-      const away = Math.min(...track.mouths.map((mouth) => Math.abs(mouth.s - along)));
-      if (isDeepAt(track, along)) return away > PORTAL_LENGTH_M - 8 ? "gone" : put(track, car, along, 1);
+      const { away, shared } = track.mouths
+        .map((mouth) => ({ away: Math.abs(mouth.s - along), shared: mouth.shared }))
+        .reduce((a, b) => (b.away < a.away ? b : a));
+      if (isDeepAt(track, along)) return away > PORTAL_LENGTH_M - 8 ? "gone" : shared ? car : put(track, car, along, 1);
+      if (shared) return car;
+      const nearMouth = 1 - smooth((away - 30) / (DESCENT_M - 30));
+      if (onTracks) return put(track, car, along, nearMouth);
       // Meeting trains keep to their own track in the open too.
-      return put(track, car, along, 1 - smooth((away - 30) / (DESCENT_M - 30)), 0, 1 - smooth((Math.abs(along - s) - 600) / 500));
+      return put(track, car, along, nearMouth, 0, 1 - smooth((Math.abs(along - s) - 600) / 500));
     },
   };
 }
+
+/** Where along the track the tunnel's camera is. */
+const cameraAt = (s: number, trainLength: number, distance: number) => s - trainLength / 2 - 24 * Math.min(1.8, distance);
 
 /** A camera position close behind the train, and how far the view has come over to it. */
 export interface ClosePose {
@@ -524,6 +556,16 @@ export interface ClosePose {
   eyeUp: number;
   target: [number, number];
   targetUp: number;
+}
+
+/** Whether a car runs in the ridden train's tunnel: behind or ahead on its track, or meeting it on the next one. */
+function sharesTunnel(track: Track, car: PlacedCar, along: number): boolean {
+  const spot = spotAt(track, along);
+  const [east, north] = headingAt(track, along);
+  const [x, y] = [(car.position[0] - spot.lon) * metersEast(spot.lat), (car.position[1] - spot.lat) * M_LAT];
+  const aside = Math.abs(x * north - y * east);
+  const yaw = (car.yaw * Math.PI) / 180;
+  return aside < (Math.cos(yaw) * east + Math.sin(yaw) * north > 0 ? 3 : 15);
 }
 
 /** Puts a car on the nearer of the two tracks, wholly or a share of the way. */

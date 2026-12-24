@@ -1,0 +1,261 @@
+// The city the traffic runs through: Mapbox Standard in colors of our own, with houses that
+// have windows and roofs, landmarks and pavements. One style does for every light.
+import { addTileProvider, type LayerSpecification, type Map as MapboxMap, type SourceSpecification } from "mapbox-gl/esm";
+// Mapbox loads what draws houses on demand, and drops the house tiles that arrive before it.
+import "mapbox-gl/dist/esm/hd.shared.js";
+import { GROUND_CHANNEL } from "./ground";
+import housesProvider from "./houses.provider.ts?worker&url";
+import { footprints } from "./bridges";
+import STYLES from "./data/house-styles.json";
+import type { Light } from "./daylight";
+
+type Expression = unknown[];
+type Colors = Record<string, string>;
+
+export const STYLE = "mapbox://styles/mapbox/standard";
+/** Below it is what lies on the ground, above it what's always seen. */
+export const HOUSES_LAYER = "houses";
+const LANDMARKS_LAYER = "landmarks";
+const CLEARED_LAYER = "cleared";
+
+/** Plaster and brick, for landmarks without colors of their own below. */
+const FACADES = ["#e3bd85", "#eddcb8", "#dba883", "#e9e1d2", "#c98d78", "#ecc9a8", "#dccba6", "#e2d8c8"];
+const ROOFS = ["#8b8788", "#b97a64", "#7f8c8a", "#a86f5c"];
+const GLASS = "#6f8296";
+/** Landmarks by Mapbox's number for the model: walls and roof, after the real ones. */
+const LANDMARKS: Record<string, [wall: string, roof: string]> = {
+  "378052205393750527": ["#a8543f", "#7fa897"], // Stadshuset
+  "7272534685092895900": ["#d9b48c", "#8a8c8c"], // Slottet
+  "2912634331896956882": ["#e6bf78", "#7f8482"], // Storkyrkan
+  "16079017358529404239": ["#dda57e", "#8a8c8c"], // Börshuset
+  "10659413001225534778": ["#b4664e", "#7fa897"], // Tyska kyrkan
+  "1987687011304627692": ["#ab5b48", "#4f5354"], // Riddarholmskyrkan
+  "4654806213816060792": ["#b5664f", "#7fa897"], // Riddarhuset
+  "17445583754100382144": ["#d3c9b8", "#86a394"], // Riksdagshuset
+  "8529483180260434740": ["#dccba8", "#7fa897"], // Operan
+  "14189563997173977540": ["#cfa892", "#707a78"], // Nordiska museet
+  "2457732820137775759": ["#c9b79c", "#7fa897"], // NK
+  "173008675178027690": ["#6f9ac0", "#7c8184"], // Konserthuset
+  "2756930539527766647": ["#c3ccd2", "#8b9094"], // Hötorgsskrapan
+  "13466400819602658665": ["#ecc877", "#5b6062"], // Katarina kyrka
+  "11926393028498351268": ["#dcc3a4", "#8b9094"], // Nationalmuseum
+  "15514960704520992862": ["#8f4e40", "#6f5a50"], // Stadion
+  "431299505182795624": ["#d98c55", "#c98455"], // Stadsbiblioteket
+  "4119016788237597442": ["#6b4a3c", "#7fa897"], // Vasamuseet
+  "17418556330236818084": ["#e3c58e", "#7fa897"], // Hedvig Eleonora
+  "1781906908700171363": ["#dcc59a", "#7c8184"], // Centralstationen
+  "3307272210372302148": ["#eceff0", "#f4f6f6"], // Globen
+};
+
+/** From far off the land is pale, so the lines stand out; the yards turn green up close. */
+const GROUND: Colors = {
+  colorLand: "#e6e0cf", colorCommercial: "#e6dabd", colorIndustrial: "#dcd3bf",
+  colorEducation: "#e0dabb", colorMedical: "#ddd3b4", colorGreenspace: "#b3c194", colorWater: "#7ea6b8",
+  colorRoads: "#a4a2a5", colorTrunks: "#9b999e", colorMotorways: "#929097",
+};
+const YARDS = "#c6d0a0";
+const PARKS = "#9fb27a";
+const PAVING = "#eadfc6";
+
+/** Settings of Mapbox Standard: names of places only, and neither its own houses nor its symbols. */
+export function basemapConfig(light: Light): Record<string, unknown> {
+  return {
+    ...GROUND,
+    lightPreset: light,
+    showPointOfInterestLabels: false,
+    showTransitLabels: false,
+    showRoadLabels: false,
+    showLandmarkIcons: false,
+    showLandmarkIconLabels: false,
+    showAdminBoundaries: false,
+    // Otherwise its houses are drawn flat, under ours.
+    colorBuildings: "rgba(0, 0, 0, 0)",
+    show3dBuildings: false,
+    show3dLandmarks: false,
+  };
+}
+
+/** One of the colors, picked by the landmark's number. */
+function pick(colors: string[]): Expression {
+  return ["step", ["random", 0, colors.length, ["id"]], colors[0], ...colors.slice(1).flatMap((c, i) => [i + 1, c])];
+}
+
+const landmarkColor = (part: 0 | 1, rest: Expression): Expression =>
+  ["match", ["to-string", ["id"]], ...Object.entries(LANDMARKS).flatMap(([id, colors]) => [id, colors[part]]), rest];
+
+const landmarkPaint = (window: string): Expression =>
+  ["match", ["get", "part"], "roof", landmarkColor(1, pick(ROOFS)), "wall", landmarkColor(0, pick(FACADES)), "window", window, "#ffffff"];
+
+const housePaint = (window: string): Expression =>
+  ["match", ["get", "building-part"], "roof", ["get", "roof_color"], "window", window, "door", "#6d5546", ["get", "wall"]];
+
+/** What a house has by when it's from. */
+const byStyle = (value: (style: (typeof STYLES)[number]) => unknown): Expression =>
+  ["match", ["get", "style"], ...STYLES.flatMap((style, i) => [i, value(style)]), value(STYLES[0]!)];
+
+/** A width in meters on the ground, at any zoom level. */
+const metersWide = (meters: number): Expression =>
+  ["interpolate", ["exponential", 2], ["zoom"], 12, (meters * 2 ** 12) / 39_930, 22, (meters * 2 ** 22) / 39_930];
+
+/** Mapbox's types are stricter about expressions than it is. */
+const add = (map: MapboxMap, layer: object) => map.addLayer(layer as LayerSpecification);
+const paint = (map: MapboxMap, layer: string, name: string, value: unknown) =>
+  (map as unknown as { setPaintProperty(layer: string, name: string, value: unknown): void }).setPaintProperty(layer, name, value);
+
+/**
+ * The ground up close: green yards, pavements about from wall to wall along the streets,
+ * and the parks and water on top so they stop at the quay.
+ */
+function addGround(map: MapboxMap): void {
+  map.addSource("streets", { type: "vector", url: "mapbox://mapbox.mapbox-streets-v8" });
+  const near = (from: number, to: number): Expression => ["interpolate", ["linear"], ["zoom"], from, 0, to, 1];
+  add(map, { id: "yards", type: "background", slot: "bottom", minzoom: 14, paint: { "background-color": YARDS, "background-opacity": near(14, 15.2) } });
+  const layers = [
+    {
+      id: "blocks", type: "fill", "source-layer": "landuse", minzoom: 14,
+      filter: ["match", ["get", "class"], ["commercial_area", "industrial", "school", "hospital"], true, false],
+      paint: {
+        "fill-opacity": near(14, 15.2),
+        "fill-color": ["match", ["get", "class"], "commercial_area", GROUND.colorCommercial, "industrial", GROUND.colorIndustrial, "school", "#d5d3a8", GROUND.colorMedical],
+      },
+    },
+    {
+      id: "paving", type: "line", "source-layer": "road", minzoom: 13, layout: { "line-cap": "round", "line-join": "round" },
+      filter: ["all", ["==", ["get", "structure"], "none"], ["match", ["get", "class"], ["primary", "secondary", "tertiary", "street", "street_limited", "pedestrian"], true, false]],
+      paint: { "line-color": PAVING, "line-width": metersWide(24), "line-opacity": near(13, 14) },
+    },
+    {
+      id: "parks", type: "fill", "source-layer": "landuse", minzoom: 13,
+      filter: ["match", ["get", "class"], ["park", "grass", "wood", "scrub", "cemetery"], true, false],
+      paint: { "fill-color": ["interpolate", ["linear"], ["zoom"], 13, GROUND.colorGreenspace, 15, PARKS], "fill-opacity": near(13, 14) },
+    },
+    { id: "water", type: "fill", "source-layer": "water", minzoom: 13, paint: { "fill-color": GROUND.colorWater } },
+  ];
+  for (const layer of layers) add(map, { ...layer, source: "streets", slot: "bottom" });
+}
+
+const housesUrl = (raised: boolean) => `houses://${raised ? GROUND_CHANNEL : "flat"}`;
+
+let housesRaised = false;
+/** Stands the houses on the raised ground, or on a flat one. Can be called every frame. */
+export function raiseHouses(map: MapboxMap, raised: boolean): void {
+  if (raised === housesRaised) return;
+  housesRaised = raised;
+  (map.getSource("houses") as { setUrl(url: string): void } | undefined)?.setUrl(housesUrl(raised));
+}
+
+function addHouses(map: MapboxMap): void {
+  addTileProvider("houses", housesProvider);
+  map.addSource("houses", { type: "vector", provider: "houses", url: housesUrl(housesRaised) } as SourceSpecification);
+  const meters: Expression = ["-", ["get", "height"], ["get", "min_height"]];
+  add(map, {
+    id: HOUSES_LAYER, type: "building", source: "houses", "source-layer": "houses", slot: "middle", minzoom: 15,
+    layout: {
+      "building-height": ["get", "height"], "building-base": ["get", "min_height"],
+      "building-roof-shape": ["get", "roof"],
+      // Not chimneys.
+      "building-facade": ["all", ["has", "style"], [">=", meters, 4]],
+      "building-facade-floors": ["max", 1, ["get", "floors"]],
+      "building-facade-unit-width": byStyle((style) => style.unit),
+      "building-facade-window": byStyle((style) => ["literal", style.window]),
+    },
+    paint: { "building-color": housePaint(GLASS), "building-ambient-occlusion-intensity": 0.2, "building-cutoff-fade-range": 0.5 },
+  });
+  map.addSource(LANDMARKS_LAYER, { type: "batched-model", url: "mapbox://mapbox.mapbox-3dbuildings-v1" } as unknown as SourceSpecification);
+  add(map, {
+    id: LANDMARKS_LAYER, type: "model", source: LANDMARKS_LAYER, slot: "middle", minzoom: 14,
+    paint: {
+      "model-color": landmarkPaint(GLASS),
+      "model-color-mix-intensity": ["match", ["get", "part"], "logo", 0, 1],
+      "model-opacity": ["interpolate", ["linear"], ["zoom"], 14.2, 0, 14.6, 1],
+    },
+  });
+  // Houses reaching into it are left out. Has to come after them.
+  map.addSource(CLEARED_LAYER, { type: "geojson", data: NOTHING });
+  add(map, { id: CLEARED_LAYER, type: "clip", source: CLEARED_LAYER, slot: "middle", layout: { "clip-layer-types": ["model"] } });
+}
+
+/** Some windows are lit when it's dark; the rest stay glass. */
+function lightWindows(map: MapboxMap, dark: boolean): void {
+  paint(map, HOUSES_LAYER, "building-color", housePaint(dark ? "#ffcf8a" : GLASS));
+  paint(map, HOUSES_LAYER, "building-emissive-strength", ["match", ["get", "building-part"], "window", dark ? 0.85 : 0.05, "door", 0.1, 0]);
+  paint(map, HOUSES_LAYER, "building-facade-emissive-chance", dark ? 0.35 : 0);
+  paint(map, LANDMARKS_LAYER, "model-color", landmarkPaint(dark ? "#ffd9a0" : GLASS));
+  paint(map, LANDMARKS_LAYER, "model-emissive-strength", ["match", ["get", "part"], "window", dark ? 0.55 : 0, "door", dark ? 1 : 0, "wall", dark ? 0.12 : 0, 0]);
+}
+
+/** Close enough for the gap between a bridge and its flat drawing to show. */
+const FLAT_BRIDGES_UNTIL_ZOOM = 14;
+/** Meters from a deck that count as on it. */
+const ON_DECK_M = 4;
+
+interface BasemapStyle {
+  _layers: Record<string, { id: string; filter?: unknown }>;
+  setFilter(layer: string, filter: unknown, options: { validate: boolean }): void;
+}
+/** The filters Mapbox Standard's bridges came with. */
+let bridgeFilters: Map<string, unknown> | null = null;
+let flatBridges = true;
+
+/**
+ * Leaves out Mapbox's flat bridges where ours stand in 3D; other bridges stay.
+ * Can be called every frame. Standard has no setting for it, so this goes into the
+ * imported style itself; should that change, the flat bridges are just still there.
+ */
+export function showFlatBridges(map: MapboxMap, shown: boolean): void {
+  if (shown === flatBridges || footprints.length === 0) return;
+  const { style } = map as unknown as { style?: { fragments?: { id: string; style: BasemapStyle }[] } };
+  const basemap = style?.fragments?.find((f) => f.id === "basemap")?.style;
+  if (!basemap?._layers) return;
+  flatBridges = shown;
+  bridgeFilters ??= new Map(Object.values(basemap._layers).filter((l) => l.id.startsWith("bridge-")).map((l) => [l.id, l.filter]));
+  const beside: Expression = [">=", ["distance", { type: "MultiPolygon", coordinates: footprints }], ON_DECK_M];
+  for (const [id, filter] of bridgeFilters) {
+    basemap.setFilter(id, shown ? filter : ["all", filter ?? true, ["step", ["zoom"], true, FLAT_BRIDGES_UNTIL_ZOOM, beside]], { validate: false });
+  }
+}
+
+/** Builds the city on a map with Mapbox Standard loaded. */
+export function buildCity(map: MapboxMap): void {
+  addGround(map);
+  addHouses(map);
+}
+
+export function setCityLight(map: MapboxMap, light: Light): void {
+  map.setConfigProperty("basemap", "lightPreset", light);
+  lightWindows(map, light !== "day");
+}
+
+const NOTHING = { type: "FeatureCollection" as const, features: [] };
+const M_LAT = 111_320;
+const M_LON = 56_800;
+
+type Quad = { type: "Feature"; properties: object; geometry: { type: "Polygon"; coordinates: number[][][] } };
+
+/** What's always clear: the outdoor stations. */
+let alwaysClear: Quad[] = [];
+
+/** Keeps houses off the tracks along the metro's platforms. */
+export function clearStations(map: MapboxMap, tracks: [number, number][][]): void {
+  alwaysClear = quadsAlong(tracks, 3);
+  clearTrack(map, null);
+}
+
+/** Leaves out the houses and trees standing on a stretch of track; null puts them back. */
+export function clearTrack(map: MapboxMap, stretches: [number, number][][] | null, meters = 0): void {
+  const features = [...alwaysClear, ...quadsAlong(stretches ?? [], meters)];
+  const source = map.getSource(CLEARED_LAYER) as { setData(data: unknown): void } | undefined;
+  source?.setData(features.length ? { type: "FeatureCollection", features } : NOTHING);
+}
+
+function quadsAlong(stretches: [number, number][][], meters: number): Quad[] {
+  return stretches.flatMap((path) => path.slice(1).flatMap((b, i) => {
+    const a = path[i]!;
+    const [east, north] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
+    const length = Math.hypot(east, north);
+    if (length < 0.5) return [];
+    const [x, y] = [((north / length) * meters) / 2 / M_LON, ((-east / length) * meters) / 2 / M_LAT];
+    const corners = [[a[0] + x, a[1] + y], [b[0] + x, b[1] + y], [b[0] - x, b[1] - y], [a[0] - x, a[1] - y]];
+    return [{ type: "Feature" as const, properties: {}, geometry: { type: "Polygon" as const, coordinates: [[...corners, corners[0]!]] } }];
+  }));
+}

@@ -5,7 +5,7 @@
 import { SolidPolygonLayer } from "@deck.gl/layers";
 import type { Mode } from "./api";
 import { groundLift, groundScale, heightAt } from "./ground";
-import type { Theme } from "./palette";
+import type { Light } from "./daylight";
 import { DEEP, isDeep } from "./tunnels";
 
 type Point = [number, number];
@@ -38,6 +38,8 @@ const M_LAT = 111_320;
 const M_LON = 56_800;
 /** Timetable lines this close to a bridge, in meters, are moved onto it. */
 const SNAP_M = 14;
+/** Buses have been laid in their lane on the street, and the metro on its track, so on a deck they stay there. */
+const IN_LANE_M = 6;
 /** Lidingöbanan is drawn well beside its new bridge, so trams reach further for the longest ones. */
 const SNAP_LONG_M = 65;
 const LONG_M = 500;
@@ -47,12 +49,16 @@ const STEP_M = 20;
 const THICK_M = 1.6;
 const PARAPET_M = 0.9;
 const PILLAR_EVERY_M = 60;
+/** The map's own drawing of a bridge ends this much inside the deck, so roads meeting it aren't taken for it. */
+const FOOTPRINT_INSET_M = 8;
 
 const CELL_LON = 0.0008;
 const CELL_LAT = 0.0004;
 const cellOf = (column: number, row: number) => column * 1e6 + row;
 const cells = new Map<number, Stretch[]>();
 const faces: Face[] = [];
+/** The decks from above, for leaving out the map's own flat bridges below them. */
+export const footprints: Point[][][] = [];
 
 export async function loadBridges(): Promise<void> {
   if (faces.length) return;
@@ -63,7 +69,8 @@ export async function loadBridges(): Promise<void> {
     const length = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
     const reach = track === Track.Tram && length > LONG_M ? SNAP_LONG_M : SNAP_M;
     points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach }));
-    build(points, width!, track !== Track.Road);
+    // Those at Gamla stan are drawn with the station (stations.ts).
+    if (width) build(points, width, track !== Track.Road);
   }
 }
 
@@ -79,17 +86,38 @@ function index(stretch: Stretch): void {
   }
 }
 
-/** The deck's surface, sides, underside and pillars. */
-function build(points: [number, number, number][], width: number, rail: boolean): void {
-  const half = width / 2;
-  // Each corner is square to the bend, so the pieces meet.
-  const edges = points.map((p, i) => {
+/** Both edges of a deck. Each corner is square to the bend, so the pieces meet. */
+function edgesOf(points: [number, number, number][], half: number) {
+  return points.map((p, i) => {
     const [from, to] = [points[Math.max(0, i - 1)]!, points[Math.min(points.length - 1, i + 1)]!];
     const [east, north] = [(to[0] - from[0]) * M_LON, (to[1] - from[1]) * M_LAT];
     const length = Math.hypot(east, north) || 1;
     const [x, y] = [(north / length) * half / M_LON, (-east / length) * half / M_LAT];
     return { right: [p[0] + x, p[1] + y] as Point, left: [p[0] - x, p[1] - y] as Point, z: p[2] };
   });
+}
+
+/** A bridge turned round, without its first meters: a quarter of it at most. */
+function shorten(points: [number, number, number][]): [number, number, number][] {
+  const lengths = points.slice(1).map((b, i) => Math.hypot((b[0] - points[i]![0]) * M_LON, (b[1] - points[i]![1]) * M_LAT));
+  let left = Math.min(FOOTPRINT_INSET_M, lengths.reduce((sum, l) => sum + l, 0) / 4);
+  let i = 0;
+  while (i < lengths.length - 1 && lengths[i]! <= left) left -= lengths[i++]!;
+  const [a, b] = [points[i]!, points[i + 1]!];
+  const share = left / (lengths[i]! || 1);
+  const start: [number, number, number] = [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share, a[2] + (b[2] - a[2]) * share];
+  return [start, ...points.slice(i + 1)].reverse();
+}
+
+/** The deck's surface, sides, underside and pillars. */
+function build(points: [number, number, number][], width: number, rail: boolean): void {
+  const half = width / 2;
+  const edges = edgesOf(points, half);
+  const inner = edgesOf(shorten(shorten(points)), half);
+  if (inner.length > 1) {
+    const ring = [...inner.map((e) => e.right), ...inner.map((e) => e.left).reverse()];
+    footprints.push([[...ring, ring[0]!]]);
+  }
   const face = (part: Part, ...polygon: [number, number, number][]) => faces.push({ polygon, part, rail });
   const wall = (part: Part, a: Point, b: Point, topA: number, topB: number, lowA: number, lowB: number) =>
     face(part, [...a, topA], [...b, topB], [...b, lowB], [...a, lowA]);
@@ -189,7 +217,9 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
     // The last point before a bridge and the first after it too, so the line only climbs there.
     if (here || before || next || n === steps) {
       const point = at(n);
-      out.push({ share: n / steps, point: here ?? point, shift: here && [here[0] - point[0], here[1] - point[1]] });
+      const inLane = here && (kind === "bus" || kind === "metro") && Math.hypot((here[0] - point[0]) * M_LON, (here[1] - point[1]) * M_LAT) < IN_LANE_M;
+      if (inLane) out.push({ share: n / steps, point: [...point, here![2]!] });
+      else out.push({ share: n / steps, point: here ?? point, shift: here && [here[0] - point[0], here[1] - point[1]] });
     }
     [before, here] = [here, next];
   }
@@ -197,23 +227,26 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
 }
 
 type RGB = [number, number, number];
-const COLORS: Record<Theme, Record<Part | "track", RGB>> = {
-  light: { deck: [240, 241, 243], track: [222, 224, 228], side: [205, 208, 213], pillar: [188, 192, 198] },
-  dark: { deck: [52, 55, 67], track: [42, 45, 55], side: [66, 70, 84], pillar: [34, 36, 45] },
-  aerial: { deck: [104, 104, 102], track: [94, 88, 82], side: [158, 155, 148], pillar: [118, 116, 110] },
+/** Road decks have the color the map's streets get in each light. */
+const COLORS: Record<Light, Record<Part | "track", RGB>> = {
+  day: { deck: [163, 161, 164], track: [222, 224, 228], side: [205, 208, 213], pillar: [188, 192, 198] },
+  night: { deck: [83, 84, 93], track: [42, 45, 55], side: [66, 70, 84], pillar: [34, 36, 45] },
+  dawn: { deck: [142, 136, 137], track: [208, 194, 184], side: [192, 180, 172], pillar: [174, 161, 153] },
+  dusk: { deck: [96, 93, 101], track: [58, 57, 69], side: [84, 81, 97], pillar: [48, 47, 60] },
 };
 
 /** The bridges in 3D, under the lines and vehicles on them. */
-export function bridgeLayer(theme: Theme, shown: boolean, beforeId: string | undefined) {
+export function bridgeLayer(light: Light, shown: boolean, beforeId: string) {
   return new SolidPolygonLayer<Face>({
     id: "bridges",
-    ...{ beforeId, extensions: groundLift },
+    ...{ slot: "middle", beforeId, extensions: groundLift },
     data: faces,
     visible: shown && groundScale() > 0,
     getPolygon: (d) => d.polygon,
-    getFillColor: (d) => COLORS[theme][d.part === "deck" && d.rail ? "track" : d.part],
+    getFillColor: (d) => COLORS[light][d.part === "deck" && d.rail ? "track" : d.part],
     _full3d: true,
+    parameters: { cullMode: "none" },
     material: false,
-    updateTriggers: { getFillColor: theme },
+    updateTriggers: { getFillColor: light },
   });
 }

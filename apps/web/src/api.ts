@@ -39,6 +39,8 @@ export interface Network {
   shapes: Shape[];
   /** Index = station id. */
   stations: Station[];
+  /** Flat [station, lon, lat, heading, ...]: a pole wherever buses stop, and the buses' way in degrees from north. */
+  busStops: number[];
   stats: DailyStats;
   /** Trips on the road per 10-minute slot of the day (144 values). */
   activity: number[];
@@ -48,7 +50,20 @@ export async function fetchNetwork(): Promise<Network> {
   // Always revalidate: a copy cached before a server rebuild would not match the trips.
   const res = await fetch("/api/network", { cache: "no-cache" });
   if (!res.ok) throw new Error(`Failed to load network: HTTP ${res.status}`);
-  return res.json();
+  const network = (await res.json()) as Network;
+  for (const shape of network.shapes) {
+    shape.coords = unpack(shape.coords, 1e6, 2);
+    shape.dist = unpack(shape.dist, 10, 1);
+  }
+  network.busStops = unpack(network.busStops, 1, 4).map((v, i) => (i % 4 === 1 || i % 4 === 2 ? v / 1e6 : v));
+  return network;
+}
+
+/** The server sends whole numbers, each the step from the one before (see packShape in http.ts). */
+function unpack(steps: number[], scale: number, apart: number): number[] {
+  const whole = [...steps];
+  for (let i = apart; i < whole.length; i++) whole[i]! += whole[i - apart]!;
+  return whole.map((v) => v / scale);
 }
 
 /** Trips are tied to the service date they were built for; ids differ between days. */

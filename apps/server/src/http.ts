@@ -6,7 +6,7 @@ import { currentDelays } from "./gtfs/realtime.js";
 import { ferriesFor } from "./ferries/ferries.js";
 import { liveVehicles } from "./live/vehicles.js";
 import { dailyStats } from "./schedule/stats.js";
-import { stationDetails, tripDetails, tripsInWindow, type Network } from "./schedule/network.js";
+import { stationDetails, tripDetails, tripsInWindow, type Network, type Shape } from "./schedule/network.js";
 import { webApp } from "./web.js";
 
 // Trip windows are capped so a single request can't ask for the whole day.
@@ -18,13 +18,27 @@ interface PreparedNetwork {
   etag: string;
 }
 
+/**
+ * A shape in whole millionths of degrees and decimeters, each number the step from the
+ * one before: a third of the size. Unpacked by the web app's api.ts.
+ */
+function packShape({ route, coords, dist }: Shape) {
+  return { route, coords: steps(coords, 1e6, 2), dist: steps(dist, 10, 1) };
+}
+
+function steps(values: number[], scale: number, apart: number): number[] {
+  const whole = values.map((v) => Math.round(v * scale));
+  return whole.map((v, i) => v - (whole[i - apart] ?? 0));
+}
+
 /** Routes and shapes don't change during a day, so they're compressed once per network. */
 function prepare(network: Network): PreparedNetwork {
   const body = gzipSync(JSON.stringify({
     serviceDate: network.serviceDate,
     routes: network.routes,
-    shapes: network.shapes,
+    shapes: network.shapes.map(packShape),
     stations: network.stations,
+    busStops: steps(network.busStops.map((v, i) => (i % 4 === 1 || i % 4 === 2 ? v * 1e6 : v)), 1, 4),
     stats: dailyStats(network),
     activity: activityProfile(network),
   }));

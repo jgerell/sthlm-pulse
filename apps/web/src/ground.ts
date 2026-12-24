@@ -1,21 +1,21 @@
 // The height of the ground, from Lantmäteriet's elevation model by way of
-// Mapterhorn's tiles. MapLibre raises the map itself from the same tiles; this
+// Mapterhorn's tiles. Mapbox raises the map itself from the same heights; this
 // keeps a copy for everything standing on it: vehicles and houses ask heightAt,
 // and deck.gl's layers are lifted in their shaders by groundLift.
 import { LayerExtension, project, type Layer } from "@deck.gl/core";
-import { addProtocol, MercatorCoordinate, type Map as MapLibreMap } from "maplibre-gl";
+import { addTileProvider, MercatorCoordinate, type Map as MapboxMap } from "mapbox-gl/esm";
+import providerUrl from "./ground.provider.ts?worker&url";
 import type { GroundReply, GroundRequest } from "./ground.worker";
-import { sample } from "./leveling";
+import { GROUND_ZOOM, sample } from "./leveling";
 
 type Point = [number, number];
 type Device = Layer["context"]["device"];
 type Texture = ReturnType<Device["createTexture"]>;
 
-/** The elevation tiles, leveled by ground.worker.ts. */
-export const GROUND_TILES = "ground://{z}/{x}/{y}";
+/** Where Mapbox's workers ask for the ground, see groundChannel.ts. */
+export const GROUND_CHANNEL = `ground-${Math.random().toString(36).slice(2)}`;
+export const GROUND_PROVIDER = "ground";
 export const GROUND_TILE_SIZE = 512;
-/** The closest tiles used, with a height every 10 m. */
-export const GROUND_ZOOM = 12;
 
 /** From flat to full height between these zoom levels: further out it can't be seen. */
 const FLAT_BELOW = 11;
@@ -43,42 +43,42 @@ const tiles = new Map<string, Float32Array | Promise<void>>();
 let retryAt = 0;
 
 const worker = new Worker(new URL("./ground.worker.ts", import.meta.url), { type: "module" });
-const waiting = new Map<number, { resolve: (tile: never) => void; reject: (error: Error) => void }>();
+const waiting = new Map<number, { resolve: (tile: Float32Array) => void; reject: (error: Error) => void }>();
 let requests = 0;
 worker.onmessage = ({ data: { id, tile, error } }: MessageEvent<GroundReply>) => {
   const request = waiting.get(id)!;
   waiting.delete(id);
-  if (tile) request.resolve(tile as never);
+  if (tile) request.resolve(tile);
   else request.reject(new Error(error));
 };
 
-function askFor<T extends Float32Array | ImageBitmap>(z: number, x: number, y: number, as: "heights" | "image"): Promise<T> {
+worker.postMessage({ channel: GROUND_CHANNEL } satisfies GroundRequest);
+addTileProvider(GROUND_PROVIDER, providerUrl);
+
+function askFor(z: number, x: number, y: number): Promise<Float32Array> {
   const id = requests++;
-  const tile = new Promise<T>((resolve, reject) => waiting.set(id, { resolve, reject }));
-  worker.postMessage({ id, z, x, y, as } satisfies GroundRequest);
+  const tile = new Promise<Float32Array>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  worker.postMessage({ id, z, x, y } satisfies GroundRequest);
   return tile;
 }
 
 let streetsGiven = false;
-/** Tells which streets to lay level; until then there is no ground. The first day's will do. */
-export function layStreets(streets: Float32Array[]): void {
+/**
+ * Tells which streets to lay level, and a line (lon, lat, height) the ground has to
+ * stay below; until then there is no ground. The first day's will do.
+ */
+export function layStreets(streets: Float32Array[], cut: Float32Array): void {
   if (streetsGiven) return;
   streetsGiven = true;
-  worker.postMessage({ streets, zoom: GROUND_ZOOM } satisfies GroundRequest, streets.map((street) => street.buffer));
+  worker.postMessage({ streets, cut, zoom: GROUND_ZOOM } satisfies GroundRequest, streets.map((street) => street.buffer));
 }
 
-// MapLibre raises the map from the very same heights.
-addProtocol("ground", async ({ url }) => {
-  const [z, x, y] = url.replace("ground://", "").split("/").map(Number) as [number, number, number];
-  return { data: await askFor<ImageBitmap>(z, x, y, "image") };
-});
-
 async function loadTile(key: string, x: number, y: number): Promise<void> {
-  tiles.set(key, await askFor<Float32Array>(GROUND_ZOOM, x, y, "heights"));
+  tiles.set(key, await askFor(GROUND_ZOOM, x, y));
 }
 
 /** Moves the square along with the view, once its tiles have loaded. Called every frame. */
-export function updateGround(map: MapLibreMap, on: boolean): void {
+export function updateGround(map: MapboxMap, on: boolean): void {
   const zoom = map.getZoom();
   const share = Math.min(1, Math.max(0, (zoom - FLAT_BELOW) / (FULL_FROM - FLAT_BELOW)));
   // The heights arrive a while after the map: the ground rises then, not in a jump.
@@ -124,6 +124,9 @@ export function updateGround(map: MapLibreMap, on: boolean): void {
 
 /** Goes up when the heights change, for what's built on them. */
 export const groundVersion = (): number => version;
+
+/** Whether there is a ground to stand on, once risen. */
+export const hasGround = (): boolean => loaded;
 
 /** How many times its real height the ground has right now; 0 when flat. */
 export const groundScale = (): number => raised;

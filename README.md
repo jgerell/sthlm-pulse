@@ -12,7 +12,7 @@ last, together with the regional trains, ships and road ferries around them.
   <img src="docs/hero-light.webp" alt="Metro trains, trams, buses and boats moving through central Stockholm in the morning rush, played at 90 times real speed" width="100%">
 </picture>
 
-Built with TypeScript, Node, MapLibre GL and deck.gl, on open data from
+Built with TypeScript, Node, Mapbox GL and deck.gl, on open data from
 Trafiklab, Trafikverket and AISStream. Runs in Docker behind Caddy.
 
 ## What you can do
@@ -34,7 +34,7 @@ shows the day in figures, and each figure takes you to its place on the map.
 Pick a vehicle and travel just behind it, over the rooftops, among 3D models
 of the real fleet: metro trains, trams, red and blue buses, archipelago boats,
 even the Finland ferries. The models are built in code from reference photos.
-Houses in the way sink into the ground as you come and rise again behind you.
+Houses standing on the track are left out along the way.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ride-dark.webp">
@@ -43,6 +43,7 @@ Houses in the way sink into the ground as you come and rise again behind you.
 
 ### Look closer
 
+Zoom in and the dots turn into the same 3D models, driving among the houses.
 Click a vehicle for its next stops and delay. Click a station for its next
 departures, disruptions and traffic hour by hour.
 
@@ -61,7 +62,11 @@ departures, disruptions and traffic hour by hour.
   cliffs, the traffic and houses follow it, and bridges stand over the water.
 - **Tunnels:** ride a metro or commuter train and you follow it underground, at
   the depth its tracks really have, through rock tunnels and stations.
-- **Themes:** dark, light and aerial photos draped over a 3D city, or follow the system.
+- **Stops and stations:** the metro's outdoor stations have their platforms and
+  roofs, with Gamla stan and its bridge modeled on the real one, and there's a
+  pole at every bus stop.
+- **Themes:** light, dark, or following the day: dawn, daylight, dusk and night come
+  when the sun says so in Stockholm at the time the map shows.
 - **Accessibility:** everything but picking a single dot works from the
   keyboard, and the interface respects reduced motion.
 
@@ -72,7 +77,7 @@ flowchart LR
   T["Trafiklab<br>timetable, delays, disruptions"] --> S
   V["Trafikverket<br>train positions, road ferries"] --> S
   A["AISStream<br>ship positions"] --> S
-  S["Node server<br>builds the day's network, caches the feeds"] -->|HTTP API| W["Browser<br>MapLibre + deck.gl"]
+  S["Node server<br>builds the day's network, caches the feeds"] -->|HTTP API| W["Browser<br>Mapbox + deck.gl"]
 ```
 
 **SL's vehicles follow the timetable, not GPS.** A trip's stop times are spread
@@ -93,8 +98,8 @@ drive aboard and ride along on the deck.
 
 **The server does the heavy lifting.** It downloads SL's timetable once a day,
 builds the day's network and serves it in compact form. The browser loads trips
-an hour at a time and animates them. Only the server talks to the data sources,
-so API keys never reach the browser.
+an hour at a time and animates them. Only the server talks to the traffic data
+sources, so their API keys never reach the browser.
 
 ```
 apps/
@@ -105,8 +110,9 @@ apps/
 
 ## Running locally
 
-You need Node 22 or later and a free API key from
-[Trafiklab](https://www.trafiklab.se) for **GTFS Regional Static**. A key for
+You need Node 22 or later, a free API key from
+[Trafiklab](https://www.trafiklab.se) for **GTFS Regional Static** and a public
+access token from [Mapbox](https://console.mapbox.com) for the map. A key for
 **GTFS Regional Realtime** is optional; without it the map runs on the
 timetable alone. So is a key for
 [Trafikverket's open API](https://data.trafikverket.se), which adds regional
@@ -114,7 +120,7 @@ and long-distance trains and road ferries, and a key from
 [AISStream](https://aisstream.io) adds ships.
 
 ```bash
-cp .env.example .env    # add your Trafiklab keys
+cp .env.example .env    # add your keys
 npm install
 npm run dev
 ```
@@ -157,10 +163,10 @@ Browsers never talk to Trafiklab directly.
 
 Timetable and realtime data from SL via [Trafiklab](https://www.trafiklab.se).
 Train positions and ferry departures from [Trafikverket](https://data.trafikverket.se);
-ferry routes and railway lines from OpenStreetMap; ship positions from
+streets, ferry routes, railway lines and metro tracks from OpenStreetMap; ship positions from
 [AISStream](https://aisstream.io).
 Elevation: Lantmäteriet (CC0) by way of [Mapterhorn](https://mapterhorn.com).
+Building years, colors and roofs: [Bebyggelseregistret](https://www.raa.se), Riksantikvarieämbetet (CC0).
 Depths of the metro stations: [Swedish Wikipedia](https://sv.wikipedia.org) (CC BY-SA).
-Aerial photos © [Esri](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9), Vantor, Earthstar Geographics and the GIS User
-Community. Map tiles © [CARTO](https://carto.com/attributions), map data ©
+Map © [Mapbox](https://www.mapbox.com/about/maps), map data ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.

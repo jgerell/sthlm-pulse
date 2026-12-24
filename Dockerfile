@@ -7,6 +7,8 @@ COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 RUN npm ci
 COPY apps apps
+# Mapbox's public token, built into the site.
+ARG VITE_MAPBOX_TOKEN
 RUN npm run build
 
 FROM node:22-slim

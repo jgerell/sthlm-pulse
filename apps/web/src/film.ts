@@ -1,6 +1,6 @@
 // Film mode: the interface steps aside and the camera cuts between shots on its
 // own, riding behind a train, circling a boat or gliding over the city.
-import type { Map as MapLibreMap } from "maplibre-gl";
+import type { Map as MapboxMap } from "mapbox-gl/esm";
 import type { PathPoint } from "./bridges";
 import type { ColorKey } from "./palette";
 
@@ -36,7 +36,7 @@ interface Shot {
 }
 
 interface Host {
-  map: MapLibreMap;
+  map: MapboxMap;
   /** Vehicles worth filming right now. */
   subjects(): Subject[];
   /** Called at each cut, with the vehicle in the new shot (or null for a view of the city). */

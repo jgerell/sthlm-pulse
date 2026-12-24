@@ -1,7 +1,7 @@
 // Ride along: the camera sits just behind and above one vehicle and travels with
 // it, looking down the line. Vehicles close by are drawn as 3D models (models.ts)
 // whose cars follow the track, since a dot says little from there.
-import { LngLat, type Map as MapLibreMap } from "maplibre-gl";
+import { MercatorCoordinate, type Map as MapboxMap } from "mapbox-gl/esm";
 import type { Mode } from "./api";
 import { surfaceAt, type PathPoint, type Traffic } from "./bridges";
 import { heightAt } from "./ground";
@@ -192,7 +192,7 @@ const LOOK_AHEAD = 0.6;
 const ON_FERRY = { back: 62, up: 44 };
 
 /** The camera's own state, eased so bends and stops don't jerk it. */
-export function createRideCamera(map: MapLibreMap, build: Build, kind?: Traffic) {
+export function createRideCamera(map: MapboxMap, build: Build, kind?: Traffic) {
   let direction: number | null = null;
   /** Looking around, in radians from straight ahead, and how far back to sit. */
   let look = 0;
@@ -214,7 +214,7 @@ export function createRideCamera(map: MapLibreMap, build: Build, kind?: Traffic)
       distance = Math.min(3, Math.max(0.4, distance * factor));
     },
     /** Places the camera for time t; false once the vehicle has arrived. */
-    frame(travel: Travel, t: number, dt: number, onFerry: boolean, close: (look: number, distance: number) => ClosePose | null, lift: number): boolean {
+    frame(travel: Travel, t: number, dt: number, onFerry: boolean, close: (look: number, distance: number) => ClosePose | null, rise: (distance: number) => number): boolean {
       const at = locate(travel, t);
       if (!at) return false;
       afloat += ((onFerry ? 1 : 0) - afloat) * Math.min(1, dt * 0.9);
@@ -251,10 +251,12 @@ export function createRideCamera(map: MapLibreMap, build: Build, kind?: Traffic)
       // Never quite level, or the map would be seen from the side.
       const level = fromUp - Math.hypot(...offset([...from], [...to])) * 0.1;
       const toUp = Math.min(pose ? blend(targetUp, pose.targetUp) : targetUp, level);
-      map.jumpTo({
-        ...map.calculateCameraOptionsFromTo(new LngLat(...from), fromUp + lift, new LngLat(...to), toUp + lift),
-        padding: { top: 0, right: 0, bottom: 0, left: 0 },
-      });
+      const lift = rise(distance);
+      const camera = map.getFreeCameraOptions();
+      camera.position = MercatorCoordinate.fromLngLat([...from], fromUp + lift);
+      // Zero would be taken as not given, and the ground's height used.
+      camera.lookAtPoint([...to], undefined, toUp + lift || 0.01);
+      map.setFreeCameraOptions(camera);
       return true;
     },
   };

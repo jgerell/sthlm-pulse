@@ -61,6 +61,6 @@ export const ABOUT_HTML = `${cardHeader(ABOUT_ICON, "Om sthlm pulse", "Vad du se
       <div><dt><kbd>Esc</kbd></dt><dd>stäng kortet</dd></div>
     </dl>
     <h3 class="station__heading">Data</h3>
-    <p>Trafiklab (SL), Trafikverket, AISStream och OpenStreetMap. Kartbilden kommer från CARTO, höjderna från Lantmäteriet, stationernas djup från Wikipedia och flygfotona från Esri.</p>
+    <p>Trafiklab (SL), Trafikverket, AISStream och OpenStreetMap. Kartbilden kommer från Mapbox, höjderna från Lantmäteriet, husens byggår och färger från Riksantikvarieämbetet och stationernas djup från Wikipedia.</p>
     <p class="about__by">Byggd av Jakob Gerell. <a href="${REPO}" target="_blank" rel="noopener">Koden finns på GitHub</a>.</p>
   </div>`;

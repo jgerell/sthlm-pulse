@@ -48,13 +48,6 @@
   color-scheme: light;
 }
 
-/* The dark colors, on denser panels: photos are busier than a drawn map. */
-:root[data-theme="aerial"] {
-  --panel: rgba(14, 17, 24, 0.86);
-  --muted: #a7adbb;
-  --attrib-bg: rgba(14, 17, 24, 0.8);
-}
-
 * {
   box-sizing: border-box;
 }
@@ -1025,7 +1018,7 @@ input {
 }
 
 .themes {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: 1.4fr 1fr 1fr;
   margin-top: 8px;
 }
 
@@ -1860,28 +1853,28 @@ button.departure:hover {
 
 /* --- Map controls -------------------------------------------------------- */
 
-/* The credits have to stay readable; MapLibre's own compact style is black. */
-.maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact {
+/* The credits have to stay readable; Mapbox's own compact style is black. */
+.mapboxgl-map .mapboxgl-ctrl-attrib.mapboxgl-compact {
   background: var(--attrib-bg);
   font-family: "Barlow", system-ui, sans-serif;
   font-size: 12px;
   color: var(--muted);
 }
 
-.maplibregl-map .maplibregl-ctrl-attrib.maplibregl-compact a {
+.mapboxgl-map .mapboxgl-ctrl-attrib.mapboxgl-compact a {
   color: var(--text);
 }
 
-.maplibregl-map .maplibregl-ctrl-attrib-button {
+.mapboxgl-map .mapboxgl-ctrl-attrib-button {
   filter: invert(1) opacity(0.75);
 }
 
-:root[data-theme="light"] .maplibregl-map .maplibregl-ctrl-attrib-button {
+:root[data-theme="light"] .mapboxgl-map .mapboxgl-ctrl-attrib-button {
   filter: opacity(0.7);
 }
 
 /* The canvas has its outline switched off, but arrow keys pan it, so show it. */
-.maplibregl-canvas:focus-visible {
+.mapboxgl-canvas:focus-visible {
   outline: 2px solid var(--accent) !important;
   outline-offset: -3px;
 }
@@ -2142,11 +2135,6 @@ button.departure:hover {
 
   :root[data-player="hidden"] .vehicle {
     max-height: calc(100dvh - 74px - 110px);
-  }
-
-  /* The photos' credits take two lines here, until they fold away. */
-  :root[data-theme="aerial"]:has(.maplibregl-compact-show) :is(.player, .player-show, .note) {
-    translate: 0 -15px;
   }
 }
 

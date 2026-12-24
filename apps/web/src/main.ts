@@ -1,15 +1,17 @@
-import "maplibre-gl/dist/maplibre-gl.css";
+import "mapbox-gl/dist/mapbox-gl.css";
 import "./style.css";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { TripsLayer } from "@deck.gl/geo-layers";
-import { Map as MapLibreMap, type RasterDEMSourceSpecification, type VectorTileSource } from "maplibre-gl";
-import { Buildings, type PhotoLook } from "./buildings";
+import { AttributionControl, Map as MapboxMap, setAccessToken, type SourceSpecification } from "mapbox-gl/esm";
+import { basemapConfig, buildCity, clearStations, clearTrack, HOUSES_LAYER, raiseHouses, setCityLight, showFlatBridges, STYLE } from "./city";
 import { bridgeLayer, layOnBridges, loadBridges, onDeck, surfaceAt, type PathPoint } from "./bridges";
-import { densify, groundLift, groundScale, GROUND_TILE_SIZE, GROUND_TILES, GROUND_ZOOM, layStreets, updateGround } from "./ground";
+import { densify, groundLift, groundScale, hasGround, GROUND_CHANNEL, GROUND_PROVIDER, GROUND_TILE_SIZE, layStreets, updateGround } from "./ground";
 import { isUnderground, loadTunnels } from "./tunnels";
-import { createTunnel, Darkness, depthAt, LIFT_M, type Outside, type TunnelPiece } from "./underground";
+import { loadStations, openTracks, stationGround, stationLayers } from "./stations";
+import { BUS_STOPS_FROM_ZOOM, busStopLayers, setBusStops, type BusStop } from "./busStops";
+import { createTunnel, Darkness, depthAt, type Outside, type TunnelPiece } from "./underground";
 import {
   fetchAlerts,
   fetchDelays,
@@ -34,6 +36,7 @@ import {
   colorKey,
   MODE_ORDER,
   MODES,
+  THEME_BY_LIGHT,
   THEME_LABELS,
   THEME_ORDER,
   THEMES,
@@ -41,6 +44,7 @@ import {
   type Theme,
   type ThemeChoice,
 } from "./palette";
+import { lightAt, type Light } from "./daylight";
 import { ABOUT_HTML, CARD_ERROR, cardHeader, followButton } from "./card";
 import { cardAlertsHtml, statsHtml, warningTooltipHtml, type StatTarget } from "./info";
 import { morph } from "./morph";
@@ -48,14 +52,13 @@ import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from 
 import { getModel, type ModelKey } from "./models";
 import { buildFor, BUILDS, createRideCamera, DECK_M, isAlong, placeCars, shipBuild, speedAt, stretchOf, trainBuild, trainLength, type Build, type PlacedCar } from "./ride";
 import { buildIndex, setupSearch, type SearchHit } from "./search";
-import { drawGround, removeDrawnGround } from "./drawnGround";
 import { createFilm, type Subject } from "./film";
 import { ferryAt, actualTime, createBoarding, timetableTime } from "./boarding";
 import { ferryCardHtml, type FerryTrip } from "./ferries";
 import { advanceTracks, liveCardHtml, liveTime, tracks, updateTracks, type LiveTrack } from "./live";
 import { PICTOGRAMS, REGIONAL_PICTOGRAM, ROAD_FERRY_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
 import { STATION_ICON as STATION_BADGE, stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
-import { applyDelay, buildAnimatedTrip, layShape, positionAt, shapePath, type AnimatedTrip, type Travel } from "./trips";
+import { applyDelay, buildAnimatedTrip, layShape, onGround, positionAt, shapePath, type AnimatedTrip, type Travel } from "./trips";
 
 const CHUNK_S = 3600;
 const MIN_LOOKAHEAD_S = 20 * 60;
@@ -72,7 +75,6 @@ const ALERTS_POLL_MS = 5 * 60_000;
 const LIVE_POLL_MS = 10_000;
 const FERRIES_POLL_MS = 30 * 60_000;
 const THEME_STORAGE_KEY = "sthlm-pulse:theme";
-const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
 // Bump the version when the defaults change, so earlier saved choices don't hide them.
 const LINES_STORAGE_KEY = "sthlm-pulse:lines:v2";
 const SIDEBAR_STORAGE_KEY = "sthlm-pulse:sidebar";
@@ -97,7 +99,10 @@ const MAX_PITCH = 60;
 const SIDEBAR_WIDTH = 320;
 const smallScreen = window.matchMedia("(max-width: 640px)");
 
-const NO_DEPTH = { depthCompare: "always" } as const;
+// Nor written, or the houses would no longer hide the vehicles behind them.
+const NO_DEPTH = { depthCompare: "always", depthWriteEnabled: false, cullMode: "none" } as const;
+/** Mapbox may leave the back of things undrawn. */
+const BOTH_SIDES = { cullMode: "none" } as const;
 
 interface Line {
   path: PathPoint[];
@@ -137,12 +142,9 @@ const state = {
   /** Modes whose route lines are drawn (set in the settings panel). */
   lineModes: loadLineModes(),
   themeChoice: loadThemeChoice(),
-  /** The theme in use: the choice, with "system" resolved to dark or light. */
-  theme: resolveTheme(loadThemeChoice()),
-  /** Base map style currently loaded, so switching between themes that share one skips a reload. */
-  mapStyle: "",
-  /** Map layer that our layers are drawn under, so place names stay on top. */
-  beforeId: undefined as string | undefined,
+  /** The city's light and the interface's colors, both from the choice (`applyTheme`). */
+  light: "night" as Light,
+  theme: "dark" as Theme,
   /** Following the real clock. False after picking a time or fast-forwarding. */
   live: true,
   speed: 1,
@@ -212,22 +214,28 @@ const state = {
   replay: null as Moment[] | null,
 };
 
-let map: MapLibreMap | null = null;
+let map: MapboxMap | null = null;
 
 // --- Theme -----------------------------------------------------------------
 
 function loadThemeChoice(): ThemeChoice {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    return THEME_ORDER.find((t) => t === saved) ?? "system";
+    return THEME_ORDER.find((t) => t === saved) ?? "clock";
   } catch {
-    return "system";
+    return "clock";
   }
 }
 
-function resolveTheme(choice: ThemeChoice): Theme {
-  if (choice !== "system") return choice;
-  return prefersDark.matches ? "dark" : "light";
+/** The light the map should have now: the chosen theme's, or the sun's at the time shown. */
+function wantedLight(): Light {
+  if (state.themeChoice !== "clock") return state.themeChoice === "light" ? "day" : "night";
+  // Before the clock has started it's the time it will start at.
+  const { seconds } = stockholmNow();
+  const ahead = state.epoch > 0
+    ? state.simTime - realServiceTime(state.network!.serviceDate)
+    : (sharedTime() ?? seconds) - seconds;
+  return lightAt(Date.now() + ahead * 1000);
 }
 
 function loadLineModes(): Set<Mode> {
@@ -307,198 +315,44 @@ function saveTheme(choice: ThemeChoice): void {
   }
 }
 
-/**
- * Tones down the base map so transit is what stands out: roads are faded, and
- * street names, house numbers, POIs and the map's own railway lines (which
- * would duplicate ours) are hidden.
- */
-function quietBaseMap(map: MapLibreMap, theme: Theme): void {
-  for (const layer of map.getStyle().layers) {
-    const id = layer.id;
-    if (/^(roadname_|housenumber|poi_|place_hamlet)/.test(id) || /(^|_)rail(_dash)?$/.test(id)) {
-      map.setLayoutProperty(id, "visibility", "none");
-    } else if (layer.type === "line" && /^(road|tunnel|bridge)_/.test(id)) {
-      map.setPaintProperty(id, "line-opacity", THEMES[theme].roadOpacity);
-    }
-  }
-  // Water labels and place names come after roads and buildings in both styles.
-  state.beforeId = map.getStyle().layers.find((l) => l.id.startsWith("watername_"))?.id;
-  brightenNames(map, theme);
-  const { sky } = THEMES[theme];
-  map.setSky({ "sky-color": sky.top, "horizon-color": sky.horizon, "fog-color": sky.horizon, "sky-horizon-blend": 0.7 });
-  showPhotos(map, theme);
-  addDarkness(map);
-  addBuildings(map, theme);
-  shadeSlopes(map, theme);
-}
-
 const GROUND_SOURCE = "ground";
-const SLOPES_LAYER = "slopes";
-const ELEVATION: RasterDEMSourceSpecification = {
-  type: "raster-dem",
-  tiles: [GROUND_TILES],
-  tileSize: GROUND_TILE_SIZE,
-  encoding: "terrarium",
-  attribution: "Höjder: Lantmäteriet via Mapterhorn",
-};
 
-/** Light and shadow on the slopes, below the roads. The photos have their own. */
-function shadeSlopes(map: MapLibreMap, theme: Theme): void {
-  const { slopes } = THEMES[theme];
-  if (map.getLayer(SLOPES_LAYER)) map.removeLayer(SLOPES_LAYER);
-  if (!state.showGround || !slopes) return;
-  // Finer than the ground itself. A source of its own, as MapLibre advises.
-  if (!map.getSource(SLOPES_LAYER)) map.addSource(SLOPES_LAYER, { ...ELEVATION, maxzoom: GROUND_ZOOM });
-  const roads = map.getStyle().layers.find((l) => l.type === "line" && /^(tunnel|road|bridge)_/.test(l.id))?.id;
-  map.addLayer({
-    id: SLOPES_LAYER,
-    type: "hillshade",
-    source: SLOPES_LAYER,
-    paint: {
-      "hillshade-exaggeration": slopes.strength,
-      "hillshade-shadow-color": slopes.shadow,
-      "hillshade-highlight-color": slopes.light,
-      "hillshade-accent-color": slopes.shadow,
-      "hillshade-illumination-direction": 315,
-    },
-  }, roads);
-}
-
-/** From asking for another map style until it's in place. */
-let changingStyle = false;
-
-/** Raises the map as it's zoomed in. Called every frame; a new style starts out flat. */
-function raiseGround(map: MapLibreMap): void {
-  if (changingStyle) return;
+/** Raises the map as it's zoomed in. Called every frame. */
+function raiseGround(map: MapboxMap): void {
+  const before = groundScale();
   updateGround(map, state.showGround);
   const scale = groundScale();
-  if (scale === 0) {
-    if (map.getTerrain()) map.setTerrain(null);
-    return;
+  raiseHouses(map, state.showGround && hasGround());
+  showFlatBridges(map, !(state.showGround && hasGround()));
+  if (scale === before) return;
+  // Null rather than undefined, or Mapbox's own hills come back.
+  if (scale === 0) return void map.setTerrain(null);
+  if (!map.getSource(GROUND_SOURCE)) {
+    map.addSource(GROUND_SOURCE, {
+      type: "raster-dem",
+      provider: GROUND_PROVIDER,
+      url: `ground://${GROUND_CHANNEL}`,
+      tileSize: GROUND_TILE_SIZE,
+      encoding: "terrarium",
+    } as SourceSpecification);
   }
-  if (!map.getTerrain()) {
-    if (!map.getSource(GROUND_SOURCE)) map.addSource(GROUND_SOURCE, { ...ELEVATION, maxzoom: GROUND_ZOOM });
-    map.setTerrain({ source: GROUND_SOURCE, exaggeration: scale });
-  }
-  // Set directly: setTerrain would build everything anew each time.
-  if (map.terrain && map.terrain.exaggeration !== scale) {
-    map.terrain.exaggeration = scale;
-    map.triggerRepaint();
-  }
+  map.setTerrain({ source: GROUND_SOURCE, exaggeration: scale });
 }
 
-/** Bridges stand up from this zoom level, as the houses do. */
+/** Bridges stand up from this zoom level. */
 const BRIDGES_FROM_ZOOM = 13;
 
-const PHOTOS_LAYER = "aerial-photos";
-const PHOTO_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
-// Toned down a little, so the traffic stays the brightest thing on the map.
-const PHOTO_LOOK: PhotoLook = { tiles: PHOTO_TILES, brightnessMin: 0.03, brightnessMax: 0.94, saturation: -0.08 };
-
-/** How long the photos take to come back after a ride. */
-const PHOTOS_BACK_MS = 1200;
-
-/** On a ride the photos make way for a drawn ground, which is clean up close too. */
-function clearPhotos(map: MapLibreMap, away: boolean): void {
-  if (!map.getLayer(PHOTOS_LAYER)) return;
-  if (away) drawGround(map, PHOTOS_LAYER);
-  map.setPaintProperty(PHOTOS_LAYER, "raster-opacity-transition", { duration: away ? 0 : PHOTOS_BACK_MS, delay: 0 });
-  map.setPaintProperty(PHOTOS_LAYER, "raster-opacity", away ? 0 : 1);
-  if (!away) setTimeout(() => { if (!ride) removeDrawnGround(map); }, PHOTOS_BACK_MS + 300);
-}
-
-/** Covers the base map with aerial photos, below the buildings, traffic and names. */
-function showPhotos(map: MapLibreMap, theme: Theme): void {
-  const { photos } = THEMES[theme];
-  if (!photos) {
-    // Removed rather than hidden, so their source isn't credited in other themes.
-    if (map.getLayer(PHOTOS_LAYER)) map.removeLayer(PHOTOS_LAYER);
-    if (map.getSource(PHOTOS_LAYER)) map.removeSource(PHOTOS_LAYER);
-    return;
-  }
-  if (map.getLayer(PHOTOS_LAYER)) return;
-  map.addSource(PHOTOS_LAYER, {
-    type: "raster",
-    tiles: [PHOTO_TILES],
-    tileSize: 256,
-    // The archipelago has no photos closer than this.
-    maxzoom: 18,
-    attribution: "Flygfoton: Esri, Vantor, Earthstar Geographics och GIS User Community",
-  });
-  map.addLayer(
-    {
-      id: PHOTOS_LAYER,
-      type: "raster",
-      source: PHOTOS_LAYER,
-      paint: {
-        "raster-brightness-min": PHOTO_LOOK.brightnessMin,
-        "raster-brightness-max": PHOTO_LOOK.brightnessMax,
-        "raster-saturation": PHOTO_LOOK.saturation,
-      },
-    },
-    // Below all names, so the raised ground is drawn in one go.
-    map.getStyle().layers.find((l) => l.type === "symbol")?.id,
-  );
-  if (ride) clearPhotos(map, true);
-}
-
-/** The base map's own text colors, by layer, to go back to from the photos. */
-const nameColors = new Map<string, unknown>();
-
-/** The dark style's names are gray on gray, which photos drown. */
-function brightenNames(map: MapLibreMap, theme: Theme): void {
-  const { photos, mapStyle } = THEMES[theme];
-  for (const { id, type } of map.getStyle().layers) {
-    if (type !== "symbol") continue;
-    for (const [property, bright] of [["text-color", "#eef1f6"], ["text-halo-color", "rgba(10, 13, 18, 0.75)"]] as const) {
-      const key = `${mapStyle}|${id}|${property}`;
-      if (!nameColors.has(key)) nameColors.set(key, map.getPaintProperty(id, property));
-      map.setPaintProperty(id, property, photos ? bright : nameColors.get(key));
-    }
-  }
-}
-
-const BUILDINGS_LAYER = "buildings-3d";
-
-let buildings: Buildings | null = null;
-
-/**
- * Replaces the style's flat buildings with 3D ones that rise as you zoom in.
- * Transit layers are drawn after them without depth testing, so the dots stay
- * visible behind buildings.
- */
 /** Topmost on the map: what's between these two layers is all there is to see in a tunnel. */
-function addDarkness(map: MapLibreMap): void {
-  if (map.getLayer(TUNNEL_TOP)) return;
+function addDarkness(map: MapboxMap): void {
   map.addLayer(darkness);
   map.addLayer(new Darkness(TUNNEL_TOP));
 }
 const TUNNEL_TOP = "tunnel-top";
 const darkness = new Darkness("tunnel-darkness");
 
-function addBuildings(map: MapLibreMap, theme: Theme): void {
-  const { photos, buildingColor } = THEMES[theme];
-  const look = photos ? PHOTO_LOOK : { color: buildingColor };
-  if (buildings && map.getLayer(BUILDINGS_LAYER)) {
-    buildings.setLook(look);
-    return;
-  }
-  const flat = map.getStyle().layers.find((l) => l.id === "building");
-  if (flat?.type !== "fill") return;
-  for (const id of ["building", "building-top"]) {
-    if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
-  }
-  const tiles = map.getSource<VectorTileSource>(flat.source)?.tiles?.[0];
-  if (!tiles) {
-    // The source has yet to load its own description.
-    map.once("sourcedata", () => addBuildings(map, state.theme));
-    return;
-  }
-  buildings = new Buildings(BUILDINGS_LAYER, tiles, look);
-  map.addLayer(buildings, state.beforeId);
-}
-
-function applyTheme(map: MapLibreMap | null): void {
+function applyTheme(map: MapboxMap | null): void {
+  state.light = wantedLight();
+  state.theme = THEME_BY_LIGHT[state.light];
   document.documentElement.dataset.theme = state.theme;
   for (const b of els.themeButtons) {
     const active = b.dataset.themeOption === state.themeChoice;
@@ -509,22 +363,8 @@ function applyTheme(map: MapLibreMap | null): void {
   document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content =
     getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
 
-  const style = THEMES[state.theme].mapStyle;
-  if (map && style !== state.mapStyle) {
-    // MapLibre can't go from one style to the next with the ground raised.
-    map.setTerrain(null);
-    if (map.getLayer(SLOPES_LAYER)) map.removeLayer(SLOPES_LAYER);
-    for (const source of [SLOPES_LAYER, GROUND_SOURCE]) if (map.getSource(source)) map.removeSource(source);
-    changingStyle = true;
-    map.setStyle(style);
-    map.once("style.load", () => {
-      changingStyle = false;
-      quietBaseMap(map, state.theme);
-    });
-  } else if (map) {
-    quietBaseMap(map, state.theme);
-  }
-  state.mapStyle = style;
+  if (map) setCityLight(map, state.light);
+  if (ride) ride.tunnel = ride.dig();
 }
 
 // --- Time ------------------------------------------------------------------
@@ -545,14 +385,26 @@ function dayNumber(serviceDate: string): number {
   ) / 86_400_000);
 }
 
-/** Real Stockholm time as seconds since midnight of the network's service date. */
-function realServiceTime(serviceDate: string): number {
+/** Today's date in Stockholm and the seconds since midnight there. */
+function stockholmNow(): { date: string; seconds: number } {
   const now = new Date();
   const p = Object.fromEntries(stockholmFormat.formatToParts(now).map((x) => [x.type, x.value]));
-  const today = dayNumber(`${p.year}${p.month}${p.day}`);
-  const dayOffset = (today - dayNumber(serviceDate)) * 86_400;
-  return dayOffset + Number(p.hour) * 3600 + Number(p.minute) * 60 + Number(p.second) +
-    now.getMilliseconds() / 1000;
+  return {
+    date: `${p.year}${p.month}${p.day}`,
+    seconds: Number(p.hour) * 3600 + Number(p.minute) * 60 + Number(p.second) + now.getMilliseconds() / 1000,
+  };
+}
+
+/** Real Stockholm time as seconds since midnight of the network's service date. */
+function realServiceTime(serviceDate: string): number {
+  const { date, seconds } = stockholmNow();
+  return (dayNumber(date) - dayNumber(serviceDate)) * 86_400 + seconds;
+}
+
+/** The time of day in a shared link. */
+function sharedTime(): number | null {
+  const time = /^(\d\d):(\d\d)$/.exec(hashValue("tid") ?? "");
+  return time && (Number(time[1]) % 24) * 3600 + (Number(time[2]) % 60) * 60;
 }
 
 function goLive(): void {
@@ -644,13 +496,12 @@ function trailLength(): number {
 
 // --- Data ------------------------------------------------------------------
 
-/** These run on streets, which the ground is leveled for. */
-const STREET_MODES = new Set<Mode>(["bus", "tram"]);
-
 function useNetwork(network: Network): void {
-  const streets = network.shapes.filter((s) => STREET_MODES.has(network.routes[s.route]!.mode));
-  layStreets(streets.map((s) => Float32Array.from(s.coords)));
   for (const shape of network.shapes) layShape(shape, network.routes[shape.route]!.mode);
+  // The ground is level under everything that runs on it.
+  const onLand = network.shapes.filter((s) => network.routes[s.route]!.mode !== "ferry");
+  const { tracks: stationTracks, cut } = stationGround();
+  layStreets([...onLand.flatMap(onGround), ...stationTracks], cut);
   state.network = network;
   state.lines = buildLines(network);
   stationDots = network.stations.map((s, id) => ({
@@ -660,6 +511,7 @@ function useNetwork(network: Network): void {
     modes: s.modes,
     major: (s.modes & ~MODE_BITS.bus) !== 0,
   }));
+  setBusStops(network);
   stationCache.key = "";
   drawActivity(network.activity);
   searchIndex = buildIndex(network);
@@ -1020,25 +872,30 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const scale = zoomScales(zoom);
   // The film camera is close to the ground, where vehicles need more presence.
   if (film?.running) scale.dot *= 1.6;
-  const cars = ride ? nearbyCars() : [];
+  const live = ride ? liveShown().filter((t) => !isNearRide(t.position)) : liveShown();
+  const models = ride ? null : modelsInView(dots, ferries, live, zoom);
+  const cars = models?.cars ?? nearbyCars();
   if (ride) ride.cars = cars;
+  /** A vehicle's dot shrinks away as its model grows. */
+  const dotSize = (vehicle: object) => (models?.vehicles.has(vehicle) ? 1 - models.size : 1);
   if (ride) {
     // The nearest ones are 3D cars instead.
     dots = dots.filter((d) => !isNearRide(d.position));
     ferries = ferries.filter((f) => !isNearRide(positionAt(f, state.simTime)));
   }
+  // Their list stays the same from frame to frame, so deck.gl has to be told.
+  const ferrySizes = ferries.map(dotSize).join();
   const theme = state.theme;
   const settings = THEMES[theme];
   // beforeId is read by MapboxOverlay in interleaved mode but isn't in the
   // layer prop types, so it's passed through a spread.
-  const under = { beforeId: state.beforeId, extensions: groundLift };
+  const under = { slot: "middle", extensions: groundLift };
   // On a ride, lines and trails lie on the ground: under the buildings, and drawn
   // before the cars that run on them.
-  const ground = ride && map?.getLayer(BUILDINGS_LAYER) ? { ...under, beforeId: BUILDINGS_LAYER } : under;
+  const ground = ride ? { ...under, beforeId: HOUSES_LAYER } : under;
   const lines = shownLines();
   const selected = state.selected ? state.trips.get(state.selected.id) : undefined;
   const ringPosition = ride ? null : selectedPosition();
-  const live = ride ? liveShown().filter((t) => !isNearRide(t.position)) : liveShown();
   const ringColor: [number, number, number] = theme === "light" ? [28, 31, 38] : [255, 255, 255];
   const { stations, labels } = visibleStations(zoom);
   const warnings = visibleWarnings(zoom);
@@ -1048,8 +905,10 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     ? new Set(upcomingTrips(state.station.details, state.simTime, realtime))
     : null;
   const boundDots = bound ? dots.filter((d) => bound.has(d.id)) : [];
+  const metro = ride?.below ? null : metroStations(zoom);
   return [
-    bridgeLayer(theme, zoom >= BRIDGES_FROM_ZOOM, ground.beforeId),
+    bridgeLayer(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
+    ...(metro?.under ?? []),
     // Under SL's lines, which share some of the same tracks.
     new PathLayer<PathPoint[]>({
       id: "rail-lines",
@@ -1199,17 +1058,17 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       data: ferries,
       getPosition: (d) => positionAt(d, state.simTime) ?? [0, 0],
       getFillColor: color(theme, "roadFerry"),
-      getRadius: MODES.ferry.dotRadius,
+      getRadius: (d) => MODES.ferry.dotRadius * dotSize(d),
       radiusUnits: "pixels",
       radiusScale: scale.dot,
       stroked: true,
       getLineColor: settings.dotRing,
-      getLineWidth: 1.5,
+      getLineWidth: (d) => 1.5 * dotSize(d),
       lineWidthUnits: "pixels",
       lineWidthScale: Math.min(1, scale.dot),
       pickable: true,
       parameters: NO_DEPTH,
-      updateTriggers: { getPosition: state.simTime, getFillColor: theme },
+      updateTriggers: { getPosition: state.simTime, getFillColor: theme, getRadius: ferrySizes, getLineWidth: ferrySizes },
     }),
     new ScatterplotLayer<Dot>({
       id: "dots",
@@ -1217,13 +1076,13 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       data: dots,
       getPosition: (d) => onDeck(d.position, d.mode) as [number, number],
       getFillColor: (d) => color(theme, d.colorKey),
-      getRadius: (d) => MODES[d.mode].dotRadius,
+      getRadius: (d) => MODES[d.mode].dotRadius * dotSize(d),
       radiusUnits: "pixels",
       radiusScale: scale.dot,
       // A light ring lifts rail vehicles off their own line; buses stay plain.
       stroked: true,
       getLineColor: settings.dotRing,
-      getLineWidth: (d) => (MODES[d.mode].dotRing ? 1.5 : 0),
+      getLineWidth: (d) => (MODES[d.mode].dotRing ? 1.5 : 0) * dotSize(d),
       lineWidthUnits: "pixels",
       lineWidthScale: Math.min(1, scale.dot),
       pickable: true,
@@ -1259,22 +1118,25 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       data: live,
       getPosition: (d) => (d.vehicle.kind === "train" ? onDeck(d.position, "regional") : d.position) as [number, number],
       getFillColor: (d) => color(theme, LIVE_STYLE[d.vehicle.kind].colorKey),
-      getRadius: (d) => LIVE_STYLE[d.vehicle.kind].radius,
+      getRadius: (d) => LIVE_STYLE[d.vehicle.kind].radius * dotSize(d),
       radiusUnits: "pixels",
       radiusScale: scale.dot,
       stroked: true,
       getLineColor: settings.dotRing,
-      getLineWidth: 1.5,
+      getLineWidth: (d) => 1.5 * dotSize(d),
       lineWidthUnits: "pixels",
       lineWidthScale: Math.min(1, scale.dot),
       pickable: true,
       parameters: NO_DEPTH,
       updateTriggers: { getPosition: state.simTime, getFillColor: theme },
     }),
-    // Drawn before the buildings, which hide what's behind them.
-    tunnelLayer(),
-    ...portalLayers(ground.beforeId),
-    ...carLayers(cars, ride?.below ? TUNNEL_TOP : ground.beforeId),
+    // On a ride drawn before the buildings, otherwise after them and the lines; either
+    // way the buildings hide what's behind them.
+    ...tunnelLayers(),
+    ...(metro?.over ?? []),
+    ...busStopPoles(zoom),
+    ...portalLayers(),
+    ...carLayers(cars, ride?.below ? { beforeId: TUNNEL_TOP } : ride ? { slot: "middle", beforeId: HOUSES_LAYER } : { slot: "middle" }),
     // Above the vehicles, so a disruption is never hidden under traffic.
     new IconLayer<WarningDot>({
       id: "warnings",
@@ -1559,14 +1421,13 @@ const MAP_OPTIONS: MapOption[] = [
   },
   {
     label: "Terräng",
-    hint: "Höjder och skuggade backar",
+    hint: "Höjder och backar",
     marker: `<span class="mode__icon mode__icon--ground" aria-hidden="true"></span>`,
     icon: GROUND_ICON,
     get: () => state.showGround,
     set(on) {
       state.showGround = on;
       saveFlag(GROUND_STORAGE_KEY, on);
-      if (map) shadeSlopes(map, state.theme);
     },
   },
 ];
@@ -1748,7 +1609,7 @@ function paintSwatches(): void {
   }
 }
 
-function setupControls(getMap: () => MapLibreMap | null): void {
+function setupControls(getMap: () => MapboxMap | null): void {
   for (const button of els.speedButtons) {
     button.addEventListener("click", () => setSpeed(Number(button.dataset.speed)));
   }
@@ -1898,19 +1759,12 @@ function setupControls(getMap: () => MapLibreMap | null): void {
     button.textContent = THEME_LABELS[choice];
     button.addEventListener("click", () => {
       state.themeChoice = choice;
-      state.theme = resolveTheme(choice);
       saveTheme(choice);
       applyTheme(getMap());
     });
     els.themeButtons.push(button);
     els.themeOptions.append(button);
   }
-  // "System" follows the OS switching between light and dark, e.g. at sunset.
-  prefersDark.addEventListener("change", () => {
-    if (state.themeChoice !== "system") return;
-    state.theme = resolveTheme("system");
-    applyTheme(getMap());
-  });
 
   // Scrubbing reloads trips for the new time; ensureTrips() keeps up while dragging.
   els.slider.addEventListener("input", () => jumpTo(Number(els.slider.value)));
@@ -2117,8 +1971,12 @@ let ride: {
   /** Everything drawn as models in the last frame. */
   cars: PlacedCar[];
   tunnel: ReturnType<typeof createTunnel>;
+  /** Makes the tunnel, in the light there is outside. */
+  dig: () => ReturnType<typeof createTunnel>;
   /** Whether the camera is in a tunnel, and when it last went through a mouth. */
   below: boolean | null;
+  /** Waiting for the last picture of this side of a mouth. */
+  crossing: boolean;
   throughAt: number;
 } | null = null;
 
@@ -2127,10 +1985,11 @@ const CARS_WITHIN_M = 2500;
 const SAME_TUNNEL_M = 20;
 const RIDE_MAX_PITCH = 85;
 /** The sky low down and the ground, as seen from inside a tunnel. */
-const OUTSIDE: Record<Theme, Outside> = {
-  light: { sky: [206, 224, 238], ground: [246, 246, 243] },
-  dark: { sky: [27, 31, 46], ground: [14, 14, 15] },
-  aerial: { sky: [170, 196, 222], ground: [184, 179, 167] },
+const OUTSIDE: Record<Light, Outside> = {
+  dawn: { sky: [226, 204, 200], ground: [214, 204, 202] },
+  day: { sky: [206, 224, 238], ground: [246, 246, 243] },
+  dusk: { sky: [92, 78, 104], ground: [62, 56, 70] },
+  night: { sky: [27, 31, 46], ground: [14, 14, 15] },
 };
 /** Longest wait behind the dark for a GPS vehicle's direction. */
 const RIDE_WAIT_MS = 25_000;
@@ -2215,47 +2074,156 @@ function nearbyCars(): PlacedCar[] {
   return cars;
 }
 
-/** Windows are dark by day; in the dark themes the lights are on. */
+/** From here vehicles are models on the map too, about when the houses have risen. */
+const MODELS_FROM_ZOOM = 15.1;
+/** Faster than this they'd only flicker by. */
+const MODELS_MAX_SPEED = 60;
+const MODELS_GROW_MS = 350;
+let modelSize = 0;
+let modelsAt = 0;
+
+/** What a car on the map belongs to, to open its card. */
+type Vehicle = Dot | FerryTrip | LiveTrack;
+interface MapCar extends PlacedCar {
+  vehicle: Vehicle;
+}
+
+/** The vehicles in view close up, as models. Those further off, or in a tunnel, stay dots. */
+function modelsInView(dots: Dot[], ferries: FerryTrip[], live: LiveTrack[], zoom: number) {
+  const now = performance.now();
+  const on = zoom >= MODELS_FROM_ZOOM && state.speed <= MODELS_MAX_SPEED;
+  modelSize = Math.min(1, Math.max(0, modelSize + ((on ? 1 : -1) * (now - modelsAt)) / MODELS_GROW_MS));
+  modelsAt = now;
+  const cars: MapCar[] = [];
+  const vehicles = new Set<object>();
+  if (!map || modelSize === 0) return { cars, vehicles, size: 0 };
+
+  const { lng, lat } = map.getCenter();
+  const { clientWidth: width, clientHeight: height } = map.getContainer();
+  const metersPerPixel = 39_960 / 2 ** zoom;
+  const reach = Math.hypot(width, height) * metersPerPixel * 1.3;
+  /** Room for a train whose middle is out of the picture. */
+  const margin = 150 / metersPerPixel;
+  // Not quite to scale from high up, or the buses would be specks.
+  const larger = (most: number) => modelSize * Math.min(most, Math.max(1, 2 ** (16.3 - zoom)));
+  const add = (vehicle: Vehicle, position: PathPoint | null, travel: () => Travel, t: number, build: () => Build, up = 0, kind?: Mode | "regional") => {
+    if (!position || Math.hypot((position[0] - lng) * 56_800, (position[1] - lat) * 111_320) > reach) return;
+    const { x, y } = map!.project(onMap(position));
+    if (x < -margin || y < -margin || x > width + margin || y > height + margin) return;
+    if (kind && isUnderground(kind, position)) return;
+    const real = build();
+    const placed = placeCars(travel(), t, { ...real, scale: real.scale * larger(real.cars.length > 2 || real.cars[0]!.length > 40 ? 1.25 : 1.7) }, up, kind);
+    if (placed.length === 0) return;
+    vehicles.add(vehicle);
+    for (const car of placed) if (!kind || !isUnderground(kind, car.position)) cars.push({ ...car, vehicle });
+  };
+  for (const dot of dots) {
+    const trip = state.trips.get(dot.id)!;
+    add(dot, dot.position, () => trip, state.simTime, () => tripBuild(trip), DECK_M * (ferryAt(trip, state.simTime)?.up ?? 0), dot.mode);
+  }
+  for (const ferry of ferries) {
+    add(ferry, positionAt(ferry, state.simTime), () => ferry, state.simTime, () => (ferry.bus ? BUILDS.roadFerryWithBus : BUILDS.roadFerry));
+  }
+  for (const track of live) {
+    add(track, track.position, () => trackTravel(track), trackTime(track), () => trackBuild(track), 0, track.vehicle.kind === "train" ? "regional" : undefined);
+  }
+  return { cars, vehicles, size: modelSize };
+}
+
+/** Windows are dark in daylight; otherwise the lights are on. */
 const GLASS: Record<Theme, [number, number, number]> = {
   light: [44, 54, 66],
   dark: [255, 214, 150],
-  aerial: [44, 54, 66],
 };
 
-/** The tunnel around the ridden train, when the camera is down there. */
-function tunnelLayer() {
+/** The station a train stops at there, for the signs underground. */
+function stationNameAt(lon: number, lat: number): string | undefined {
+  const bit = MODE_BITS[state.trips.get(state.selected?.id ?? -1)?.mode ?? "rail"];
+  let best = { away: 300, name: undefined as string | undefined };
+  for (const { position, modes, name } of stationDots) {
+    if (!(modes & bit)) continue;
+    const away = Math.hypot((position[0] - lon) * 56_800, (position[1] - lat) * 111_320);
+    if (away < best.away) best = { away, name };
+  }
+  return best.name;
+}
+
+/** The tunnel around the ridden train, with its stations' signs, when the camera is down there. */
+function tunnelLayers() {
   const travel = ride?.below ? ride.travel() : undefined;
   const pieces = ride && travel ? ride.tunnel.pieces(travel, ride.time()) : [];
-  return new SimpleMeshLayer<TunnelPiece>({
-    id: "tunnel",
+  return pieces.map((piece, i) => new SimpleMeshLayer<TunnelPiece>({
+    id: `tunnel-${i}${piece.picture ? "-signs" : ""}`,
     ...{ beforeId: TUNNEL_TOP },
-    data: pieces,
-    // Any mesh will do while there is nothing to draw.
-    mesh: pieces[0]?.mesh ?? getModel("redBus").glass,
+    data: [piece],
+    mesh: piece.mesh,
+    ...(piece.picture && { texture: piece.picture }),
     getPosition: (d) => d.position,
     getColor: [255, 255, 255],
+    parameters: BOTH_SIDES,
     material: false,
+  }));
+}
+
+/** The metro's stations in view, or around the ridden vehicle. */
+function metroStations(zoom: number) {
+  if (!map) return null;
+  const { here, reach } = around(zoom);
+  return stationLayers({
+    light: state.light,
+    zoom,
+    center: here,
+    reach,
+    ride: ride !== null,
+    place: ride ? { slot: "middle", beforeId: HOUSES_LAYER } : { slot: "middle" },
   });
 }
 
+/** The bus stops' poles in view, or around the ridden vehicle. */
+function busStopPoles(zoom: number) {
+  if (!map || ride?.below || !state.showStations || !state.enabled.has("bus") || (zoom < BUS_STOPS_FROM_ZOOM && !ride)) return [];
+  const { here, reach } = around(zoom);
+  return busStopLayers({
+    light: state.light,
+    center: here,
+    reach: ride ? 700 : reach,
+    // Enlarged like the buses, and a little more to be seen.
+    size: 1.5 * (ride ? 1 : Math.min(1.7, Math.max(1, 2 ** (16.3 - zoom)))),
+    pickable: !ride,
+    place: ride ? { slot: "middle", beforeId: HOUSES_LAYER } : { slot: "middle" },
+  });
+}
+
+/** What's in the middle: the map's center or the ridden vehicle, and how many meters around it can be seen. */
+function around(zoom: number): { here: [number, number]; reach: number } {
+  const travel = ride?.travel();
+  const at = travel && positionAt(travel, ride!.time());
+  const { lng, lat } = map!.getCenter();
+  const { clientWidth: width, clientHeight: height } = map!.getContainer();
+  return { here: at ? [at[0], at[1]] : [lng, lat], reach: ride ? 1500 : (Math.hypot(width, height) * 1.1 * 39_960) / 2 ** zoom };
+}
+
+const PORTAL: Record<Light, [number, number, number]> = { dawn: [214, 204, 206], day: [255, 255, 255], dusk: [144, 134, 152], night: [110, 114, 130] };
+
 /** The mouths of the tunnels on the ridden train's way. */
-function portalLayers(beforeId: string | undefined) {
+function portalLayers() {
   const travel = ride && !ride.below && state.selected ? ride.travel() : undefined;
   const portals = ride && travel ? ride.tunnel.portals(travel, ride.time()) : [];
   return portals.map((portal, i) => new SimpleMeshLayer<TunnelPiece>({
     id: `portal-${i}`,
-    ...{ beforeId },
+    ...{ slot: "middle", beforeId: HOUSES_LAYER },
     data: [portal],
     mesh: portal.mesh,
+    parameters: BOTH_SIDES,
     getPosition: ({ position: [lon, lat, up] }) => [lon, lat, up * groundScale()],
-    getColor: state.theme === "dark" ? [110, 114, 130] : [255, 255, 255],
+    getColor: PORTAL[state.light],
     material: false,
-    updateTriggers: { getColor: state.theme, getPosition: groundScale() },
+    updateTriggers: { getColor: state.light, getPosition: groundScale() },
   }));
 }
 
 /** One set of layers per kind of car, drawn as many times as there are of it. */
-function carLayers(cars: PlacedCar[], beforeId: string | undefined) {
+function carLayers(cars: PlacedCar[], place: { slot?: string; beforeId?: string }) {
   const byModel = new Map<ModelKey, PlacedCar[]>();
   for (const car of cars) {
     const group = byModel.get(car.model);
@@ -2263,15 +2231,17 @@ function carLayers(cars: PlacedCar[], beforeId: string | undefined) {
     else byModel.set(car.model, [car]);
   }
   const { theme } = state;
-  const daylight = !ride?.below && (theme === "light" || theme === "aerial");
+  const daylight = !ride?.below && theme === "light";
   return [...byModel].flatMap(([key, data]) => {
     const { body, glass } = getModel(key);
     const part = (name: string, mesh: typeof body, getColor: [number, number, number], lit = true) =>
       new SimpleMeshLayer<PlacedCar>({
         id: `car-${key}-${name}`,
-        ...{ beforeId },
+        ...place,
         data,
+        pickable: !ride,
         mesh,
+        parameters: BOTH_SIDES,
         getPosition: (car) => [...car.position, car.height],
         getOrientation: (car) => [car.pitch, car.yaw, 0],
         getScale: (car) => [car.scale, car.scale, car.scale],
@@ -2301,6 +2271,8 @@ function startRide(): void {
   // Faster than this is a blur, and the ride is over in moments.
   if (state.speed > 10) setSpeed(1);
   if (state.paused) togglePause();
+  // Again when the light changes, for the view out of its mouths.
+  const dig = () => createTunnel(trainLength(build), color(state.theme, trip?.colorKey ?? "regional"), OUTSIDE[state.light], trip?.mode === "metro", stationNameAt);
   ride = {
     camera: createRideCamera(map, build, trip?.mode ?? (track?.vehicle.kind === "train" ? "regional" : undefined)),
     // Undefined once a GPS vehicle has left the feed.
@@ -2311,11 +2283,12 @@ function startRide(): void {
     startedAt: performance.now(),
     aimedAt: 0,
     cars: [],
-    tunnel: createTunnel(trainLength(build), color(state.theme, trip?.colorKey ?? "regional"), OUTSIDE[state.theme]),
+    tunnel: dig(),
+    dig,
     below: null,
+    crossing: false,
     throughAt: 0,
   };
-  clearPhotos(map, true);
   els.film.hidden = false;
   els.film.dataset.mode = "ride";
   els.filmDark.dataset.on = "";
@@ -2327,16 +2300,19 @@ function startRide(): void {
   showFilmControls();
 }
 
-/** Puts the map's picture as it is now on top of it, to fade over to what comes next. */
-function keepLastPicture(map: MapLibreMap): void {
-  const picture = map.getCanvas();
+/** Puts the map's next picture on top of it, to fade over to what comes after. */
+function keepNextPicture(map: MapboxMap, then: () => void): void {
   const { filmLast } = els;
-  filmLast.width = picture.width;
-  filmLast.height = picture.height;
-  // Drawn again right before it's copied, since the picture isn't kept between frames.
-  map.redraw();
-  filmLast.getContext("2d")!.drawImage(picture, 0, 0);
-  filmLast.dataset.on = "";
+  // Copied as soon as it's drawn, since the picture isn't kept between frames.
+  map.once("render", () => {
+    const picture = map.getCanvas();
+    filmLast.width = picture.width;
+    filmLast.height = picture.height;
+    filmLast.getContext("2d")!.drawImage(picture, 0, 0);
+    filmLast.dataset.on = "";
+    then();
+  });
+  map.triggerRepaint();
 }
 
 /**
@@ -2344,18 +2320,24 @@ function keepLastPicture(map: MapLibreMap): void {
  * after the train, and the two scenes, which are seen from the same place, fade
  * into each other there.
  */
-function moveRideCamera(map: MapLibreMap, travel: Travel, dt: number): boolean {
+function moveRideCamera(map: MapboxMap, travel: Travel, dt: number): boolean {
   if (!ride) return false;
   const { camera, tunnel } = ride;
   const onRails = state.selected !== null && kindOfRide() !== "bus" && kindOfRide() !== "ferry";
   const below = onRails && (tunnel.pose(travel, ride.time(), 0, 1)?.below ?? false);
-  if (ride.below !== null && below !== ride.below) {
-    keepLastPicture(map);
-    ride.throughAt = performance.now();
+  if (ride.below === null) ride.below = below;
+  else if (below !== ride.below && !ride.crossing) {
+    const crossing = ride;
+    crossing.crossing = true;
+    keepNextPicture(map, () => {
+      crossing.crossing = false;
+      crossing.below = !crossing.below;
+      crossing.throughAt = performance.now();
+    });
   }
-  ride.below = darkness.on = below;
+  darkness.on = ride.below;
   return camera.frame(travel, ride.time(), dt, ridesFerry(),
-    (look, distance) => (onRails ? tunnel.pose(travel, ride!.time(), look, distance) : null), below ? LIFT_M : 0);
+    (look, distance) => (onRails ? tunnel.pose(travel, ride!.time(), look, distance) : null), (distance) => (ride!.below ? tunnel.rise(travel, ride!.time(), distance) : 0));
 }
 
 /** Whether the ridden vehicle is a bus on a ferry. */
@@ -2370,21 +2352,18 @@ function kindOfRide(): Mode | "regional" | undefined {
   return state.liveSelected && tracks.get(state.liveSelected)?.vehicle.kind === "train" ? "regional" : undefined;
 }
 
-/** Houses standing on the ridden vehicle's track, or hiding it, sink into the ground as it comes. */
-function makeWayForRide(map: MapLibreMap, travel: Travel | undefined): void {
-  const at = travel && ride && positionAt(travel, ride.time());
-  if (!ride || !travel || !at) return;
+/** Leaves out houses standing on the ridden vehicle's way. Where it's in a tunnel they stay. */
+function makeWayForRide(map: MapboxMap): void {
+  const travel = ride?.travel();
+  if (!travel) return;
   const kind = kindOfRide();
-  const onRails = kind !== undefined && kind !== "bus" && kind !== "ferry";
-  buildings?.makeWay({
-    path: travel.path,
-    at,
-    // Buses keep to their streets, but the timetable's line can graze a corner.
-    width: onRails ? 7 : 1.5,
-    eye: map.transform.getCameraLngLat().toArray(),
-    eyeHeight: ride.below ? 8 : map.transform.getCameraAltitude() - surfaceAt(at, kind),
-    others: ride.cars.map(stretchOf),
-  });
+  const stretches: [number, number][][] = [[]];
+  for (const point of travel.path) {
+    if (kind && isUnderground(kind, point)) stretches.push([]);
+    else stretches.at(-1)!.push(onMap(point));
+  }
+  // Buses keep to their streets, but the timetable's line can graze a corner.
+  clearTrack(map, stretches, kind === undefined || kind === "bus" || kind === "ferry" ? 3 : 9);
 }
 
 function rideFrame(dt: number): void {
@@ -2394,14 +2373,12 @@ function rideFrame(dt: number): void {
   if (since < 700) return;
   if (map.getMaxPitch() !== RIDE_MAX_PITCH) {
     map.setMaxPitch(RIDE_MAX_PITCH);
-    // The ride's camera keeps its own height.
-    map.setCenterClampedToGround(false);
+    makeWayForRide(map);
   }
   const travel = ride.travel();
   if (travel && travel.path.length >= 2) ride.aimedAt ||= performance.now();
   // A GPS vehicle new to the map has one fix, and no direction until the next.
   if (travel && travel.path.length < 2 && since < RIDE_WAIT_MS) return;
-  makeWayForRide(map, travel);
   const running = travel && moveRideCamera(map, travel, dt);
   if (!running) {
     const live = state.liveSelected !== null;
@@ -2418,8 +2395,6 @@ function stopRide(): void {
   const { viewBefore } = ride;
   ride = null;
   darkness.on = false;
-  clearPhotos(map, false);
-  map.setCenterClampedToGround(true);
   hideFilmCaption();
   delete els.film.dataset.mode;
   delete els.filmDark.dataset.on;
@@ -2430,7 +2405,7 @@ function stopRide(): void {
   // Down to a pitch the map allows before the limit comes back.
   map.jumpTo({ pitch: Math.min(map.getPitch(), MAX_PITCH) });
   map.setMaxPitch(MAX_PITCH);
-  buildings?.makeWay(null);
+  clearTrack(map, null);
   padMap(false);
   // Out again, but to where the vehicle has got to.
   map.flyTo({ ...viewBefore, center: onMap(selectedPosition() ?? viewBefore.center), duration: 1800 });
@@ -2698,6 +2673,13 @@ function selectFerry(id: number): void {
 
 let lastCardHtml = "";
 
+/** Opens the card of whatever was clicked, a dot or a model. */
+function selectVehicle(vehicle: Vehicle): void {
+  if ("vehicle" in vehicle) selectLive(vehicle.vehicle.id);
+  else if ("mode" in vehicle) void selectTrip(vehicle.id);
+  else selectFerry(vehicle.id);
+}
+
 function showCard(html: string): void {
   if (html !== lastCardHtml) {
     morph(els.vehicle, html);
@@ -2832,7 +2814,7 @@ const NETWORK_RETRY_MS = 5000;
 async function fetchNetworkPatiently(): Promise<Network> {
   for (;;) {
     try {
-      return (await Promise.all([fetchNetwork(), loadBridges(), loadTunnels()]))[0];
+      return (await Promise.all([fetchNetwork(), loadBridges(), loadTunnels(), loadStations()]))[0];
     } catch (err) {
       console.error(err);
       els.loading.querySelector("span")!.textContent = "Servern hämtar dagens tidtabell, det kan ta en minut…";
@@ -2994,16 +2976,21 @@ async function main(): Promise<void> {
   setupControls(() => map);
   applyTheme(null);
 
-  map = new MapLibreMap({
+  setAccessToken(import.meta.env.VITE_MAPBOX_TOKEN);
+  map = new MapboxMap({
     container: "map",
-    style: THEMES[state.theme].mapStyle,
+    style: STYLE,
+    config: { basemap: basemapConfig(state.light) },
+    language: "sv",
     ...START_VIEW,
     maxPitch: MAX_PITCH,
+    antialias: true,
     // The view is kept in the address, so it can be shared.
     hash: "karta",
     locale: { "Map.Title": "Karta över Stockholms kollektivtrafik", "AttributionControl.ToggleAttribution": "Visa eller dölj kartans källor" },
-    attributionControl: { compact: true },
+    attributionControl: false,
   });
+  map.addControl(new AttributionControl({ compact: true }));
   const loadedMap = map;
   const sharedView = hashValue("karta") !== null;
   padMap(false);
@@ -3012,8 +2999,12 @@ async function main(): Promise<void> {
     fetchNetworkPatiently(),
     new Promise<void>((resolve) => loadedMap.once("load", () => resolve())),
   ]);
-  quietBaseMap(loadedMap, state.theme);
-  state.mapStyle = THEMES[state.theme].mapStyle;
+  // Not the style's globe, whose curve our layers would follow differently from the map.
+  loadedMap.setProjection("mercator");
+  buildCity(loadedMap);
+  clearStations(loadedMap, openTracks());
+  addDarkness(loadedMap);
+  setCityLight(loadedMap, state.light);
   useNetwork(network);
   renderStats();
   // Delays first, so the first trips are already shifted when they appear.
@@ -3021,10 +3012,10 @@ async function main(): Promise<void> {
   void refreshAlerts();
   void refreshFerries();
   if (state.otherLines.regional) void loadRailLines();
-  const sharedTime = /^(\d\d):(\d\d)$/.exec(hashValue("tid") ?? "");
+  const startTime = sharedTime();
   const sharedStation = hashValue("hallplats");
   goLive();
-  if (sharedTime) jumpTo((Number(sharedTime[1]) % 24) * 3600 + (Number(sharedTime[2]) % 60) * 60);
+  if (startTime !== null) jumpTo(startTime);
   const stationId = sharedStation ? stationDots.findIndex((s) => s.name === sharedStation) : -1;
   if (stationId >= 0) {
     if (sharedView) void selectStation(stationId);
@@ -3057,10 +3048,10 @@ async function main(): Promise<void> {
     // Clicking a dot or station opens its card; clicking anywhere else closes it.
     onClick: (info) => {
       const layer = info.layer?.id;
-      if (layer === "stations" || layer === "warnings") void selectStation((info.object as StationDot).id);
-      else if (layer === "live-dots") selectLive((info.object as LiveTrack).vehicle.id);
-      else if (layer === "ferry-dots") selectFerry((info.object as FerryTrip).id);
-      else void selectTrip((info.object as Dot | undefined)?.id ?? null);
+      if (layer?.startsWith("car-")) return selectVehicle((info.object as MapCar).vehicle);
+      if (layer === "stations" || layer === "warnings" || layer?.startsWith("bus-stops-")) void selectStation((info.object as StationDot | BusStop).id);
+      else if (info.object) selectVehicle(info.object as Vehicle);
+      else void selectTrip(null);
     },
     onHover: (info) => {
       loadedMap.getCanvas().style.cursor = info.object ? "pointer" : "";
@@ -3095,7 +3086,6 @@ async function main(): Promise<void> {
   let lastFrame = performance.now();
   let lastPanelUpdate = 0;
   let lastEviction = 0;
-  let lastElevation = 0;
 
   const frame = (now: number) => {
     const dt = Math.min((now - lastFrame) / 1000, 0.25);
@@ -3128,13 +3118,11 @@ async function main(): Promise<void> {
     }
     dots.sort((a, b) => MODES[a.mode].dotRadius - MODES[b.mode].dotRadius);
 
+    const scaleBefore = groundScale();
     raiseGround(loadedMap);
     // The camera rises with the ground under it without counting as a move, and
     // deck.gl, which finds what's clicked, only looks again when the map moves.
-    if (loadedMap.transform.elevation !== lastElevation) {
-      lastElevation = loadedMap.transform.elevation;
-      loadedMap.fire("move");
-    }
+    if (groundScale() !== scaleBefore) loadedMap.fire("move");
     if (state.live) advanceTracks();
     if (ride) rideFrame(dt);
     else if (film?.running) film.frame(now);
@@ -3143,6 +3131,7 @@ async function main(): Promise<void> {
     overlay.setProps({ layers: buildLayers(dots, ferries, loadedMap.getZoom()) });
 
     if (now - lastPanelUpdate > 250) {
+      if (wantedLight() !== state.light) applyTheme(loadedMap);
       updatePanel(counts, ferries.length);
       updateVehicleCard();
       if (filmCaption) morph(els.filmCaption, filmCaption());

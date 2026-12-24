@@ -3,9 +3,12 @@
 // time) pairs. The web client turns these into animated paths.
 import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { config } from "../config.js";
 import { readCsv } from "../gtfs/csv.js";
 import { activeServiceIds, parseGtfsTime, previousServiceDate } from "../gtfs/service.js";
+import { loadMetro } from "./metro.js";
+import { loadStreets, type Lay } from "./roads.js";
 import { distanceM, simplifyIndices } from "./simplify.js";
 
 export type Mode = "bus" | "metro" | "tram" | "rail" | "ferry";
@@ -19,7 +22,7 @@ export interface Route {
 
 export interface Shape {
   route: number;
-  /** Flat [lon, lat, lon, lat, ...], simplified. */
+  /** Flat [lon, lat, lon, lat, ...], laid on the streets and tracks (see roads.ts and metro.ts) and simplified. */
   coords: number[];
   /** Distance along the original shape in meters, one per point. */
   dist: number[];
@@ -60,6 +63,8 @@ export interface Network {
   trips: Trip[];
   /** Only stations served today. */
   stations: Station[];
+  /** Flat [station, lon, lat, heading, ...]: a pole by the curb wherever buses stop, and the buses' way in degrees from north. */
+  busStops: number[];
   /** GTFS route_id per route index, and station per GTFS stop_id, for matching realtime alerts. */
   routeIds: string[];
   stopStations: Record<string, number>;
@@ -78,7 +83,7 @@ const MODES: Record<string, Mode> = {
 
 const SIMPLIFY_TOLERANCE_M = 4;
 // Bump when the cached network format changes, so old caches are rebuilt.
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 9;
 const DAY = 86_400;
 
 export async function loadNetwork(gtfsDir: string, serviceDate: string): Promise<Network> {
@@ -160,8 +165,12 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
     });
   }
 
+  // Before the stop times, which take much memory too: the server has little.
+  const prepared = await prepareShapes(dir, new Map([...pending.values()].map((t) => [t.shapeId, t.route])), routes);
   const places = await readPlaces(dir);
 
+  /** Where along a line the buses stop at each stop_id. */
+  const busStops = new Map<string, BusStop>();
   for await (const st of readCsv(join(dir, "stop_times.txt"))) {
     const trip = pending.get(st.trip_id!);
     if (!trip) continue;
@@ -170,30 +179,26 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
     const dist = st.shape_dist_traveled ? Number(st.shape_dist_traveled) : NaN;
     const place = places.stopPlace.get(st.stop_id!) ?? -1;
     if (place >= 0) places.serve(st.stop_id!, routes[trip.route]!.mode);
+    if (place >= 0 && routes[trip.route]!.mode === "bus" && !Number.isNaN(dist) && !busStops.has(st.stop_id!)) {
+      busStops.set(st.stop_id!, { shapeId: trip.shapeId, dist, place, spot: places.spots.get(st.stop_id!)! });
+    }
     trip.stops.push([Number(st.stop_sequence), dist, arr, dep, place]);
   }
   const { stations, stationOf, stopStations } = places.finish();
 
-  const neededShapes = new Set([...pending.values()].map((t) => t.shapeId));
-  const rawShapes = new Map<string, { coords: number[]; dist: number[]; seq: number[] }>();
-  for await (const s of readCsv(join(dir, "shapes.txt"))) {
-    if (!neededShapes.has(s.shape_id!)) continue;
-    let shape = rawShapes.get(s.shape_id!);
-    if (!shape) rawShapes.set(s.shape_id!, (shape = { coords: [], dist: [], seq: [] }));
-    shape.coords.push(Number(s.shape_pt_lon), Number(s.shape_pt_lat));
-    shape.dist.push(s.shape_dist_traveled ? Number(s.shape_dist_traveled) : NaN);
-    shape.seq.push(Number(s.shape_pt_sequence));
-  }
+  const poles = placePoles(busStops, prepared, stationOf);
 
   const shapes: Shape[] = [];
   const shapeIndex = new Map<string, number>();
   const trips: Trip[] = [];
+  /** Every stop made along each of the metro's lines: SL's meters, and the station. */
+  const metroStops = new Map<number, Map<number, string>>();
   let skipped = 0;
 
   for (const trip of pending.values()) {
-    const raw = rawShapes.get(trip.shapeId);
+    const ready = prepared.get(trip.shapeId);
     const stops = trip.stops.sort((a, b) => a[0]! - b[0]!);
-    if (!raw || stops.length < 2 || stops.some((s) => Number.isNaN(s[1]))) {
+    if (!ready || stops.length < 2 || stops.some((s) => Number.isNaN(s[1]))) {
       skipped++;
       continue;
     }
@@ -202,7 +207,13 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
     if (shape === undefined) {
       shape = shapes.length;
       shapeIndex.set(trip.shapeId, shape);
-      shapes.push(prepareShape(raw, trip.route));
+      shapes.push(ready);
+    }
+
+    if (routes[trip.route]!.mode === "metro") {
+      const along = metroStops.get(shape) ?? new Map<number, string>();
+      metroStops.set(shape, along);
+      for (const [, dist, , , stop] of stops) along.set(round(dist!, 1), stations[stationOf[stop!] ?? -1]?.name ?? "");
     }
 
     const lastStop = stationOf[stops[stops.length - 1]![4]!];
@@ -234,12 +245,72 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
     }
   }
 
+  const layMetro = await loadMetro();
+  for (const [index, stops] of metroStops) {
+    const shape = shapes[index]!;
+    const laid = layMetro(routes[shape.route]!.name, [...stops].sort((a, b) => a[0] - b[0]).map(([dist, name]) => ({ dist, name })));
+    if (!laid) {
+      console.warn(`No track for a metro line ${routes[shape.route]!.name}: SL's own is kept (${[...stops.values()].join(", ")})`);
+      continue;
+    }
+    shape.coords = laid.coords.map((c) => round(c, 6));
+    shape.dist = laid.dist.map((d) => round(d, 1));
+  }
+
   trips.sort((a, b) => a.start - b.start);
   console.log(
     `Built network for ${serviceDate}: ${trips.length} trips, ${shapes.length} shapes ` +
       `(${skipped} trips skipped) in ${((Date.now() - started) / 1000).toFixed(1)} s`,
   );
-  return { serviceDate, routes, shapes, trips, stations, routeIds, stopStations };
+  return { serviceDate, routes, shapes, trips, stations, busStops: poles, routeIds, stopStations };
+}
+
+interface BusStop {
+  shapeId: string;
+  dist: number;
+  place: number;
+  spot: [number, number];
+}
+
+/** The pole stands by the front door, and as far from the lane's middle as SL has it, within reason. */
+const POLE_AHEAD_M = 5;
+const POLE_ASIDE_M = [3, 6] as const;
+const SAME_POLE_M = 4;
+
+/** Puts a pole at each bus stop, to the right of where the buses stand. */
+function placePoles(stops: Map<string, BusStop>, shapes: Map<string, Shape>, stationOf: (number | undefined)[]): number[] {
+  const flat: number[] = [];
+  const taken = new Map<number, [number, number][]>();
+  for (const { shapeId, dist, place, spot } of stops.values()) {
+    const [shape, station] = [shapes.get(shapeId), stationOf[place]];
+    if (!shape || station === undefined) continue;
+    const at = pointAlong(shape, dist);
+    const [from, to] = [pointAlong(shape, dist - 8), pointAlong(shape, dist + 8)];
+    const perLon = distanceM(at[0], at[1], at[0] + 0.001, at[1]) * 1000;
+    const perLat = distanceM(at[0], at[1], at[0], at[1] + 0.001) * 1000;
+    const [dx, dy] = [(to[0] - from[0]) * perLon, (to[1] - from[1]) * perLat];
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const [east, north] = [dx / length, dy / length];
+    const aside = (spot[0] - at[0]) * perLon * north - (spot[1] - at[1]) * perLat * east;
+    const right = Math.min(POLE_ASIDE_M[1], Math.max(POLE_ASIDE_M[0], aside));
+    const lon = at[0] + (east * POLE_AHEAD_M + north * right) / perLon;
+    const lat = at[1] + (north * POLE_AHEAD_M - east * right) / perLat;
+    const others = taken.get(station) ?? [];
+    if (others.some((p) => distanceM(lon, lat, p[0], p[1]) < SAME_POLE_M)) continue;
+    taken.set(station, [...others, [lon, lat]]);
+    flat.push(station, round(lon, 6), round(lat, 6), Math.round((Math.atan2(east, north) * 180) / Math.PI));
+  }
+  return flat;
+}
+
+function pointAlong({ coords, dist }: Shape, d: number): [number, number] {
+  let i = 1;
+  while (i < dist.length - 1 && dist[i]! < d) i++;
+  const [a, b] = [dist[i - 1]!, dist[i]!];
+  const f = b > a ? Math.min(1, Math.max(0, (d - a) / (b - a))) : 0;
+  const [x, y] = [coords[i * 2 - 2]!, coords[i * 2 - 1]!];
+  return [x + (coords[i * 2]! - x) * f, y + (coords[i * 2 + 1]! - y) * f];
 }
 
 /**
@@ -255,6 +326,7 @@ async function readPlaces(dir: string) {
   const memberOf = new Map<string, Member>();
   const stopPlace = new Map<string, number>();
   const parents = new Map<string, string>();
+  const spots = new Map<string, [number, number]>();
 
   const addStation = (id: string, name: string, lon: number, lat: number) => {
     const sameName = byName.get(name) ?? [];
@@ -275,6 +347,7 @@ async function readPlaces(dir: string) {
   for await (const st of readCsv(join(dir, "stops.txt"))) {
     const id = st.stop_id!;
     const type = st.location_type || "0";
+    if (type === "0") spots.set(id, [Number(st.stop_lon), Number(st.stop_lat)]);
     if (type === "1" || (type === "0" && !st.parent_station)) {
       addStation(id, st.stop_name ?? "", Number(st.stop_lon), Number(st.stop_lat));
     } else if (type === "0") {
@@ -290,6 +363,8 @@ async function readPlaces(dir: string) {
 
   return {
     stopPlace,
+    /** Where each stop is, by stop_id. */
+    spots,
     serve(stopId: string, mode: Mode) {
       const member = memberOf.get(stopId);
       if (member) member.modes |= MODE_BITS[mode];
@@ -321,9 +396,39 @@ async function readPlaces(dir: string) {
   };
 }
 
+interface RawShape {
+  coords: number[];
+  dist: number[];
+  seq: number[];
+}
+
+/** The lines by shape_id, given the route of each one that's needed. */
+async function prepareShapes(dir: string, needed: Map<string, number>, routes: Route[]): Promise<Map<string, Shape>> {
+  const raw = new Map<string, RawShape>();
+  for await (const s of readCsv(join(dir, "shapes.txt"))) {
+    if (!needed.has(s.shape_id!)) continue;
+    let shape = raw.get(s.shape_id!);
+    if (!shape) raw.set(s.shape_id!, (shape = { coords: [], dist: [], seq: [] }));
+    shape.coords.push(Number(s.shape_pt_lon), Number(s.shape_pt_lat));
+    shape.dist.push(s.shape_dist_traveled ? Number(s.shape_dist_traveled) : NaN);
+    shape.seq.push(Number(s.shape_pt_sequence));
+  }
+  const streets: Partial<Record<Mode, Lay>> = { bus: await loadStreets(0), tram: await loadStreets(1) };
+  const prepared = new Map<string, Shape>();
+  for (const [id, shape] of raw) {
+    const route = needed.get(id)!;
+    prepared.set(id, prepareShape(shape, route, streets[routes[route]!.mode]));
+    raw.delete(id);
+    // Laying a line takes some milliseconds, and there are requests to answer meanwhile.
+    await setImmediate();
+  }
+  return prepared;
+}
+
 function prepareShape(
-  raw: { coords: number[]; dist: number[]; seq: number[] },
+  raw: RawShape,
   route: number,
+  lay?: Lay,
 ): Shape {
   // Points are usually in order already, but GTFS doesn't guarantee it.
   const order = raw.seq.map((_, i) => i).sort((a, b) => raw.seq[a]! - raw.seq[b]!);
@@ -340,6 +445,10 @@ function prepareShape(
     }
   }
 
+  if (lay) {
+    const laid = lay(coords, dist);
+    return { route, coords: laid.coords.map((c) => round(c, 6)), dist: laid.dist.map((d) => round(d, 1)) };
+  }
   const keep = simplifyIndices(coords, SIMPLIFY_TOLERANCE_M);
   return {
     route,

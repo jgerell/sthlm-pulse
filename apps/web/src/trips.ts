@@ -57,7 +57,8 @@ const decks = new WeakMap<Shape, Map<number, number>>();
  */
 export function layShape(shape: Shape, mode: Mode): void {
   const onRails = mode !== "bus" && mode !== "ferry";
-  if (onRails) {
+  // The metro's lines are its real tracks already.
+  if (onRails && mode !== "metro") {
     spreadStalls(shape);
     dropSpikes(shape);
   }
@@ -284,6 +285,7 @@ function roundCorners(shape: Shape): void {
 function layInTunnels(shape: Shape, mode: Mode): void {
   if (mode === "bus" || mode === "ferry") return;
   const { coords, dist } = shape;
+  const onTrack = mode === "metro";
   const decksThere = decks.get(shape);
   interface Spot { lon: number; lat: number; d: number; height?: number; own: boolean; shift?: [number, number]; deep?: number }
   const spots: Spot[] = [];
@@ -297,12 +299,13 @@ function layInTunnels(shape: Shape, mode: Mode): void {
     for (let n = 1; n <= pieces; n++) {
       const f = n / pieces;
       const [x, y] = [ax + (lon - ax) * f, ay + (lat - ay) * f];
-      const track = i && !decksThere?.has(i) ? trackInTunnel([x, y], mode, heading, before) : null;
+      // A bridge's height goes on past its end, but the metro's tunnels begin where they do.
+      const track = i && (onTrack || !decksThere?.has(i)) ? trackInTunnel([x, y], mode, heading, before) : null;
       before = track?.[2];
       spots.push({
         lon: x, lat: y, d: dist[from]! + (dist[i]! - dist[from]!) * f, own: n === pieces,
         height: n === pieces ? decksThere?.get(i) : undefined,
-        ...(track && { shift: [track[0] - x, track[1] - y], deep: track[2] }),
+        ...(track && { shift: onTrack ? [0, 0] : [track[0] - x, track[1] - y], deep: track[2] }),
       });
     }
   }
@@ -346,6 +349,7 @@ function layInTunnels(shape: Shape, mode: Mode): void {
       spot.lat += north! * fade(first + n);
       deep.set(first + n, height!);
     });
+    if (onTrack) continue;
     // The timetable's lines turn in corners; tracks don't.
     const rounded = evened.map((_, n) => around(first + n, 0, spots.length - 1, EVEN_M, (k) => [spots[k]!.lon, spots[k]!.lat]));
     rounded.forEach(([lon, lat], n) => {
@@ -418,6 +422,16 @@ function between(a: Readonly<PathPoint>, b: Readonly<PathPoint>, f: number): Pat
 /** A shape's points, with heights on bridges and in tunnels. */
 export function shapePath(shape: Shape): PathPoint[] {
   return shape.dist.map((_, i) => shapePoint(shape, i));
+}
+
+/** The stretches of a shape that run on the ground, neither on a bridge nor in a tunnel, as lon, lat pairs. */
+export function onGround(shape: Shape): Float32Array[] {
+  const stretches: number[][] = [[]];
+  for (const [lon, lat, height] of shapePath(shape)) {
+    if (height === undefined) stretches.at(-1)!.push(lon, lat);
+    else if (stretches.at(-1)!.length) stretches.push([]);
+  }
+  return stretches.filter((s) => s.length > 2).map((s) => Float32Array.from(s));
 }
 
 function shapePoint(shape: Shape, i: number): PathPoint {

@@ -1,13 +1,17 @@
 import type { Mode, Route } from "./api";
+import type { Light } from "./daylight";
 
 export type RGB = [number, number, number];
 export type RGBA = [number, number, number, number];
-export type Theme = "dark" | "light" | "aerial";
+/** The colors of the interface, lines and dots. What stands in the city goes by its light instead. */
+export type Theme = "dark" | "light";
 
-/** What the user picks: a theme, or the system's light/dark setting. */
-export type ThemeChoice = Theme | "system";
+/** What the user picks: a theme, or the light at the time the map shows. */
+export type ThemeChoice = Theme | "clock";
 
-export const THEME_ORDER: ThemeChoice[] = ["system", "dark", "light", "aerial"];
+export const THEME_ORDER: ThemeChoice[] = ["clock", "light", "dark"];
+
+export const THEME_BY_LIGHT: Record<Light, Theme> = { dawn: "light", day: "light", dusk: "dark", night: "dark" };
 
 export type ColorKey =
   | "metroBlue" | "metroRed" | "metroGreen" | "rail"
@@ -42,38 +46,13 @@ const PALETTES: Record<Theme, Record<ColorKey, RGB>> = {
     roadFerry: [200, 152, 0],
     ship: [44, 62, 96],
   },
-  // Bright enough to stand out against forests, rooftops and dark water.
-  aerial: {
-    metroBlue: [72, 172, 255],
-    metroRed: [255, 82, 88],
-    metroGreen: [74, 222, 118],
-    rail: [255, 128, 190],
-    tram: [255, 172, 58],
-    roslagsbanan: [190, 152, 255],
-    ferry: [72, 220, 236],
-    bus: [240, 234, 220],
-    regional: [218, 240, 92],
-    roadFerry: [255, 216, 72],
-    ship: [226, 236, 250],
-  },
 };
 
 export interface ThemeSettings {
-  mapStyle: string;
-  /** Aerial photos covering the base map's land, water and roads; its names stay on top. */
-  photos?: boolean;
-  /** Above the horizon when riding along. */
-  sky: { top: string; horizon: string };
-  /** Opacity of the base map's roads, kept low so transit lines stand out. */
-  roadOpacity: number;
   /** Ring around rail vehicle dots, separating them from their own line. */
   dotRing: RGBA;
   /** Multiplies each mode's trail alpha. */
   trailAlphaScale: number;
-  /** 3D buildings, shown when zoomed in. Kept close to the map's background. */
-  buildingColor: RGB;
-  /** Shading on hills; left out where the photos have shadows already. */
-  slopes?: { strength: number; shadow: string; light: string };
   /** Station markers: a ring filled with the map's background, like a metro map. */
   stationFill: RGBA;
   stationRing: RGBA;
@@ -85,52 +64,27 @@ export interface ThemeSettings {
 
 export const THEMES: Record<Theme, ThemeSettings> = {
   dark: {
-    mapStyle: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-    sky: { top: "#0a0d16", horizon: "#33405a" },
-    roadOpacity: 0.45,
     dotRing: [240, 242, 246, 230],
     trailAlphaScale: 1,
-    buildingColor: [50, 53, 61],
-    slopes: { strength: 0.5, shadow: "#000000", light: "#3a4150" },
     stationFill: [16, 18, 24, 255],
     stationRing: [196, 202, 214, 230],
     warning: [217, 163, 90, 255],
     labelColor: [176, 182, 196, 255],
   },
   light: {
-    mapStyle: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-    sky: { top: "#a9cbe6", horizon: "#f4efe4" },
-    roadOpacity: 0.6,
     dotRing: [255, 255, 255, 255],
     trailAlphaScale: 1,
-    buildingColor: [228, 228, 226],
-    slopes: { strength: 0.35, shadow: "#8f959c", light: "#ffffff" },
     stationFill: [255, 255, 255, 255],
     stationRing: [64, 68, 78, 230],
     warning: [183, 116, 28, 255],
     labelColor: [74, 78, 88, 255],
   },
-  aerial: {
-    mapStyle: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-    photos: true,
-    sky: { top: "#5f95c4", horizon: "#cfdbe0" },
-    roadOpacity: 0,
-    dotRing: [255, 255, 255, 255],
-    trailAlphaScale: 1.6,
-    // Unused: the photos are on the roofs.
-    buildingColor: [201, 198, 191],
-    stationFill: [16, 18, 24, 255],
-    stationRing: [255, 255, 255, 255],
-    warning: [255, 190, 96, 255],
-    labelColor: [240, 242, 246, 255],
-  },
 };
 
 export const THEME_LABELS: Record<ThemeChoice, string> = {
-  system: "System",
-  dark: "Mörk",
+  clock: "Följ dygnet",
   light: "Ljus",
-  aerial: "Flygfoto",
+  dark: "Mörk",
 };
 
 export function colorKey(route: Route): ColorKey {
