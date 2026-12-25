@@ -3,6 +3,7 @@
 :root {
   --bg: #12141b;
   --panel: rgba(29, 31, 39, 0.86);
+  --glass: blur(16px) saturate(140%);
   /* Where text sits over busy content with nothing blurred behind it. */
   --panel-solid: #22242d;
   --border: rgba(255, 238, 214, 0.12);
@@ -135,8 +136,8 @@ input {
   width: var(--sidebar-w);
   background: var(--panel);
   border-right: 1px solid var(--border);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   transition: transform 0.3s var(--ease), visibility 0s;
 }
 
@@ -162,8 +163,8 @@ input {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--panel);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   box-shadow: var(--shadow);
 }
 
@@ -646,8 +647,8 @@ input {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 16px;
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   box-shadow: var(--shadow);
   transform: translateX(calc(-50% + var(--sidebar-w) / 2));
   transition: transform 0.3s var(--ease), visibility 0s;
@@ -715,8 +716,8 @@ input {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--panel);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   color: var(--muted);
   transform: translateX(-50%);
   transition: color 0.15s, background 0.15s;
@@ -739,8 +740,8 @@ input {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--panel);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   box-shadow: var(--shadow);
   font-size: 13px;
   font-weight: 500;
@@ -1111,8 +1112,8 @@ input {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 16px;
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   box-shadow: var(--shadow);
   font-size: 13px;
   animation: card-in 0.28s var(--ease);
@@ -1813,8 +1814,8 @@ button.departure:hover {
   padding: 14px 20px 14px 16px;
   border-radius: 14px;
   background: var(--panel);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: var(--glass);
+  backdrop-filter: var(--glass);
   /* Comes in once the picture has. */
   transition: opacity 0.6s 0.7s, transform 0.6s var(--ease) 0.7s;
 }
@@ -2089,6 +2090,18 @@ button.departure:hover {
 
   .vehicle__close {
     margin: -10px -12px -4px 0;
+  }
+}
+
+/* A phone blurs what's behind the panels anew for every picture of the map, which it has no time for. */
+@media (pointer: coarse) {
+  :root {
+    --glass: none;
+    --panel: rgba(29, 31, 39, 0.95);
+  }
+
+  :root[data-theme="light"] {
+    --panel: rgba(250, 247, 241, 0.96);
   }
 }
 

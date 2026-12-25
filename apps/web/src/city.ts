@@ -2,7 +2,7 @@
 // have windows and roofs, landmarks and pavements. One style does for every light.
 import coverUrl from "./data/cover.json?url";
 import cuttingsUrl from "./data/cuttings.json?url";
-import { addTileProvider, type LayerSpecification, type Map as MapboxMap, type SourceSpecification } from "mapbox-gl/esm";
+import { addTileProvider, type GeoJSONSource, type LayerSpecification, type Map as MapboxMap, type SourceSpecification } from "mapbox-gl/esm";
 // Mapbox loads what draws houses on demand, and drops the house tiles that arrive before it.
 import "mapbox-gl/dist/esm/hd.shared.js";
 import { GROUND_CHANNEL } from "./ground";
@@ -24,6 +24,7 @@ export const HOUSES_FROM_ZOOM = 14;
 const LANDMARKS_LAYER = "landmarks";
 const CLEARED_LAYER = "cleared";
 const OWN_LAYER = "own-houses";
+const OWN_WITHIN_M = 3000;
 const OWN_PARTS = ["house", "glass", "lit"] as const;
 
 /** Plaster and brick, for landmarks without colors of their own below. */
@@ -276,17 +277,31 @@ function addHouses(map: MapboxMap): void {
 function addOwnHouses(map: MapboxMap): void {
   map.addSource(OWN_LAYER, {
     type: "geojson",
-    data: { type: "FeatureCollection", features: OWN.map(({ at, model }) => ({ type: "Feature", properties: { model }, geometry: { type: "Point", coordinates: at as [number, number] } })) },
+    data: NOTHING,
   });
   for (const part of OWN_PARTS) {
-    for (const { model } of OWN) map.addModel(`${model}-${part}`, new URL(`/models/${model}-${part}.glb`, location.origin).href);
     add(map, {
       id: `${OWN_LAYER}-${part}`, type: "model", source: OWN_LAYER, slot: "middle", minzoom: HOUSES_FROM_ZOOM,
       layout: { "model-id": ["concat", ["get", "model"], `-${part}`] },
       paint: part === "house" ? {} : { "model-color": GLASS, "model-color-mix-intensity": 1, "model-cast-shadows": false },
     });
   }
+  map.on("move", look);
+  fetchOwnHouses(map);
 }
+
+/** The models are fetched when the view is near them for the first time. */
+function fetchOwnHouses(map: MapboxMap): void {
+  const { lng, lat } = map.getCenter();
+  if (map.getZoom() < HOUSES_FROM_ZOOM - 0.5 || !OWN.some(({ at: [lon, north] }) => Math.hypot((lon! - lng) * 56_800, (north! - lat) * 111_320) < OWN_WITHIN_M)) return;
+  map.off("move", look);
+  for (const part of OWN_PARTS) for (const { model } of OWN) map.addModel(`${model}-${part}`, new URL(`/models/${model}-${part}.glb`, location.origin).href);
+  (map.getSource(OWN_LAYER) as GeoJSONSource).setData({
+    type: "FeatureCollection",
+    features: OWN.map(({ at, model }) => ({ type: "Feature", properties: { model }, geometry: { type: "Point", coordinates: at as [number, number] } })),
+  });
+}
+const look = ({ target }: { target: MapboxMap }) => fetchOwnHouses(target);
 
 /** Some windows are lit when it's dark; the rest stay glass. */
 function lightWindows(map: MapboxMap, dark: boolean): void {
@@ -337,18 +352,21 @@ let flatBridges = true;
  * imported style itself; should that change, the flat bridges are just still there.
  */
 export function showFlatBridges(map: MapboxMap, shown: boolean): void {
-  if (shown === flatBridges || footprints.length === 0) return;
+  if (shown === flatBridges || footprints.road.length === 0) return;
   const basemap = basemapOf(map);
   if (!basemap) return;
   flatBridges = shown;
   bridgeFilters ??= new Map(Object.values(basemap._layers).filter((l) => l.id.startsWith("bridge-") && !CLUTTER.test(l.id)).map((l) => [l.id, l.filter]));
-  // Each layer sends its own copy to every one of Mapbox's workers, so with as few numbers as will do.
-  const coordinates = footprints.map((rings) => rings.map((ring) => {
+  // Each layer sends its own copy to every one of Mapbox's workers, so with as few numbers as will do:
+  // only what can be under its kind of bridge, to about a meter.
+  const beside = (decks: typeof footprints.road): Expression => [">=", ["distance", { type: "MultiPolygon", coordinates: decks.map((rings) => rings.map((ring) => {
     const half = ring.length >> 1;
-    return [...thin(ring.slice(0, half + 1), 0.5, Infinity), ...thin(ring.slice(half), 0.5, Infinity).slice(1)].map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]);
-  }));
-  const beside: Expression = [">=", ["distance", { type: "MultiPolygon", coordinates }], ON_DECK_M];
+    return [...thin(ring.slice(0, half + 1), 1, Infinity), ...thin(ring.slice(half), 1, Infinity).slice(1)].map((p) => [Number(p[0].toFixed(5)), Number(p[1].toFixed(5))]);
+  })) }], ON_DECK_M];
+  const { road, track, walk } = footprints;
+  const [ofRoads, ofTracks, ofWalks] = [beside(road), beside(track), beside([...road, ...walk])];
   for (const [id, filter] of bridgeFilters) {
+    const beside = id.startsWith("bridge-rail") ? ofTracks : /path|steps|pedestrian/.test(id) ? ofWalks : ofRoads;
     basemap.setFilter(id, shown ? filter : ["all", filter ?? true, ["step", ["zoom"], true, FLAT_BRIDGES_UNTIL_ZOOM, beside]], { validate: false });
   }
 }

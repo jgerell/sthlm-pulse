@@ -20,11 +20,17 @@ interface PreparedNetwork {
 
 /**
  * A shape in whole millionths of degrees and decimeters, each number the step from the
- * one before: a third of the size. Unpacked by the web app's api.ts.
+ * one before: a third of the size. The distances are close to what the points are apart, so
+ * only what's more or less than that is sent. Unpacked by the web app's api.ts, which has to
+ * count the same way.
  */
 function packShape({ route, coords, dist }: Shape) {
-  return { route, coords: steps(coords, 1e6, 2), dist: steps(dist, 10, 1) };
+  const points = steps(coords, 1e6, 2);
+  return { route, coords: points, dist: steps(dist, 10, 1).map((step, i) => step - apart(points[i * 2]!, points[i * 2 + 1]!, i)) };
 }
+
+/** Decimeters from the point before, from the steps in millionths of a degree. */
+const apart = (east: number, north: number, i: number): number => (i ? Math.round(Math.sqrt((east * 0.568) ** 2 + (north * 1.1132) ** 2)) : 0);
 
 function steps(values: number[], scale: number, apart: number): number[] {
   const whole = values.map((v) => Math.round(v * scale));

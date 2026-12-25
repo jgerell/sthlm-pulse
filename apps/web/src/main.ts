@@ -90,7 +90,7 @@ async function main(): Promise<void> {
 
   const [network] = await Promise.all([
     fetchNetworkPatiently().then((fetched) => {
-      useShapes(fetched);
+      void useShapes(fetched);
       if (state.showGround) updateGround(loadedMap, true);
       return fetched;
     }),

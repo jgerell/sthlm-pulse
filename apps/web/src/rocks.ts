@@ -21,6 +21,8 @@ const M_LON = 56_800;
 const STEP_M = 3.5;
 /** How far the rock stands out from the ground, in meters. */
 const OUT = { from: 0.35, more: 1.7 };
+const SQUARE_LON = 0.05;
+const SQUARE_LAT = 0.025;
 /** The edge goes this far into the ground. */
 const EDGE_M = 0.4;
 const SUN: Vec = [-0.45, -0.55, 0.7];
@@ -40,7 +42,11 @@ export async function loadRocks(): Promise<void> {
     .filter(({ properties }) => properties.kind === "rock")
     .flatMap(({ geometry }) => (geometry.type === "Polygon" ? [geometry.coordinates as Point[][]] : (geometry.coordinates as Point[][][])))
     // Holes are for the even-odd rule in `inside`.
-    .map((rings) => rings.flatMap((ring) => [...ring, [NaN, NaN] as Point]));
+    .map((rings) => rings.flatMap((ring) => [...ring, [NaN, NaN] as Point]))
+    // Neighbors together, so a layer of them is in one place and can be left out when that's out of view.
+    .map((line) => ({ line, square: Math.floor(line[0]![0] / SQUARE_LON) * 1000 + Math.floor(line[0]![1] / SQUARE_LAT) }))
+    .sort((a, b) => a.square - b.square)
+    .map(({ line }) => line);
 }
 
 const heightOf = (x: number, y: number): number => {
@@ -117,7 +123,9 @@ function build(line: Point[]): Facet[] {
 const SLICE_MS = 4;
 /** Facets in a layer, which deck.gl takes in one go. */
 const LAYER_FACETS = 6000;
-const layers: Facet[][] = [];
+const layers: { facets: Facet[]; west: number; south: number; east: number; north: number }[] = [];
+/** They are built from this many zoom levels before they show. */
+const EARLY = 1;
 let building: { version: number; next: number; at: number; facets: Facet[] } | null = null;
 
 /** Builds some more of them on the ground as it is: again when more of it has come. */
@@ -129,22 +137,28 @@ function buildSome(): void {
     building.facets = building.facets.concat(build(rocks[building.next++]!));
     const last = building.next === rocks.length;
     if (building.facets.length < LAYER_FACETS && !last) continue;
-    layers[building.at++] = building.facets;
+    const { facets } = building;
+    const [xs, ys] = [facets.map((f) => f.polygon[0]![0]), facets.map((f) => f.polygon[0]![1])];
+    const least = (values: number[]) => values.reduce((a, b) => Math.min(a, b), Infinity);
+    const most = (values: number[]) => values.reduce((a, b) => Math.max(a, b), -Infinity);
+    layers[building.at++] = { facets, west: least(xs), east: most(xs), south: least(ys), north: most(ys) };
     building.facets = [];
     if (last) layers.length = building.at;
     return;
   }
 }
 
-export function rockLayers(light: Light, shown: boolean, beforeId: string) {
+/** `closer` is how many zoom levels the view is in past where they show, `near` a box around it. */
+export function rockLayers(light: Light, closer: number, near: { west: number; south: number; east: number; north: number } | null, beforeId: string) {
+  if (closer < -EARLY) return [];
   buildSome();
-  const visible = shown && groundScale() > 0;
+  const shown = closer >= 0 && groundScale() > 0;
   const { rock, green } = COLORS[light];
-  return layers.map((facets, n) => new SolidPolygonLayer<Facet>({
+  return layers.map(({ facets, west, south, east, north }, n) => new SolidPolygonLayer<Facet>({
     id: `rocks-${n}`,
     ...{ slot: "middle", beforeId, extensions: groundRise },
     data: facets,
-    visible,
+    visible: shown && (!near || (west < near.east && east > near.west && south < near.north && north > near.south)),
     getPolygon: (d) => d.polygon,
     getFillColor: (d) => rock.map((c, i) => (c + (green[i]! - c) * d.green) * d.shade) as RGB,
     _full3d: true,

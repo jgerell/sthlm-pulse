@@ -28,6 +28,9 @@ const RECOVERY = 5;
 /** A bus route this close to both of a ferry's harbors takes the ferry. */
 const NEAR_M = 60;
 
+/** No line has its points farther apart than this, once laid (see MAX_STRAIGHT_M in trips.ts). */
+const LONGEST_M = 200;
+
 /** Ids of the crossings put in start here, clear of the timetable's. */
 const EXTRA_ID = 1e8;
 
@@ -328,6 +331,11 @@ function timeAt(dist: number[], timestamps: number[], d: number): number | null 
 function visitsTo({ coords, dist }: Shape, [lon, lat]: Point): number[] {
   const kx = 111_320 * Math.cos((lat * Math.PI) / 180);
   const visits: number[] = [];
+  // Most lines are nowhere near a ferry.
+  const [far, high] = [(NEAR_M + LONGEST_M) / kx, (NEAR_M + LONGEST_M) / 111_320];
+  let passes = false;
+  for (let i = 0; i < coords.length && !passes; i += 2) passes = Math.abs(coords[i]! - lon) < far && Math.abs(coords[i + 1]! - lat) < high;
+  if (!passes) return visits;
   let closest = NEAR_M;
   for (let i = 1; i < dist.length; i++) {
     const [ax, ay] = [(coords[i * 2 - 2]! - lon) * kx, (coords[i * 2 - 1]! - lat) * 111_320];

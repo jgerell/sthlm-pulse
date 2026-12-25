@@ -20,6 +20,7 @@ import { LIVE_STYLE, liveShown, liveVersion, only, realtime, shownLines, type Tr
 import { film } from "./film";
 import { BRIDGES_FROM_ZOOM, ROCKS_FROM_ZOOM, TUNNEL_TOP } from "./light";
 import { LATE_S } from "./notes";
+import { nearBox, nearLabels, nearLines, nearRails, nearStations } from "./near";
 import { isNearRide, nearbyCars, ride } from "./ride";
 import { selectedPosition } from "./selection";
 import { type Dot, type Line, map, state } from "./state";
@@ -28,6 +29,7 @@ import { visibleWarnings, type WarningDot, warningIcon } from "./warnings";
 
 // Nor written, or the houses would no longer hide the vehicles behind them.
 const NO_DEPTH = { depthCompare: "always", depthWriteEnabled: false, cullMode: "none" } as const;
+const NO_LINES: Line[] = [];
 /** Mapbox may leave the back of things undrawn. */
 export const BOTH_SIDES = { cullMode: "none" } as const;
 
@@ -71,6 +73,7 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   // before the cars that run on them.
   const ground = ride ? { ...under, beforeId: HOUSES_LAYER } : under;
   const lines = shownLines();
+  const near = zoom >= NEAR_LINES_ZOOM - 0.5 ? nearBox(zoom) : null;
   const selected = state.selected ? state.trips.get(state.selected.id) : undefined;
   const ringPosition = ride ? null : selectedPosition();
   const ringColor: [number, number, number] = theme === "light" ? [28, 31, 38] : [255, 255, 255];
@@ -84,7 +87,7 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const boundDots = bound ? dots.filter((d) => bound.has(d.id)) : [];
   const metro = ride?.below ? null : metroStations(zoom);
   return [
-    ...rockLayers(state.light, zoom >= ROCKS_FROM_ZOOM, HOUSES_LAYER),
+    ...rockLayers(state.light, zoom - ROCKS_FROM_ZOOM, near, HOUSES_LAYER),
     ...treeLayers(map!, state.light, zoom >= TREES_FROM_ZOOM && !ride?.below, HOUSES_LAYER),
     ...quayLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
     ...bridgeLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
@@ -94,7 +97,7 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       id: "rail-lines",
       ...ground,
       // Too coarse for the film's close-ups.
-      data: state.showRegional && state.otherLines.regional && !film?.running ? state.railLines : [],
+      data: state.showRegional && state.otherLines.regional && !film?.running ? (near ? nearRails(state.railLines, near) : state.railLines) : [],
       getPath: (d) => d,
       // Fainter than SL's own lines, which are the subject.
       getColor: [...color(theme, "regional"), 110],
@@ -111,7 +114,8 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     ...(["farPath", "path"] as const).map((which) => new PathLayer<Line>({
       id: which === "path" ? "lines" : "lines-far",
       ...ground,
-      data: lines,
+      // Close up only those around: all of the region's bends are 700 000 triangles.
+      data: which === "farPath" ? lines : near ? nearLines(lines, near) : NO_LINES,
       visible: (which === "path") === (zoom >= NEAR_LINES_ZOOM),
       getPath: (d) => d[which],
       getColor: (d) => [...color(theme, d.colorKey), MODES[d.mode].lineAlpha],
@@ -165,7 +169,7 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<StationDot>({
       id: "stations",
       ...under,
-      data: stations,
+      data: near ? nearStations(stations, near) : stations,
       getPosition: (d) => d.position,
       getRadius: (d) => (d.major ? 3.4 : 2.4),
       radiusUnits: "pixels",
@@ -184,7 +188,7 @@ export function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new TextLayer<StationDot>({
       id: "station-labels",
       ...under,
-      data: labels,
+      data: near ? nearLabels(labels, near) : labels,
       getPosition: (d) => d.position,
       getText: (d) => d.name,
       getSize: (d) => (d.major ? 12 : 10.5),

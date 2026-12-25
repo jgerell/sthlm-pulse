@@ -1,6 +1,6 @@
 // Fetches the day's network, the trips around the current time, delays, disruptions and live vehicles,
 // and makes what's drawn of them.
-import { fetchAlerts, fetchDelays, fetchFerries, fetchLive, fetchNetwork, fetchTrips, MODE_BITS, type Network } from "../api";
+import { fetchAlerts, fetchDelays, fetchFerries, fetchLive, fetchNetwork, fetchTrips, MODE_BITS, type Mode, type Network, type Shape } from "../api";
 import { createBoarding } from "../boarding";
 import { layOnBridges, loadBridges, type PathPoint, trackBeds, underBridges } from "../bridges";
 import { setBusStops } from "../busStops";
@@ -14,7 +14,7 @@ import type { Realtime } from "../stationCard";
 import { stationCut } from "../stations";
 import { type AnimatedTrip, applyDelay, buildAnimatedTrip, layShape, onGround, partOf, shapePath, thin } from "../trips";
 import { dayNumber, goLive, resetTrips, trailLength } from "./clock";
-import { hideLoading } from "./loading";
+import { hideLoading, revealed } from "./loading";
 import { drawActivity, renderStats } from "./panel";
 import { ride } from "./ride";
 import { selectTrip, setSearchIndex } from "./selection";
@@ -41,9 +41,33 @@ export async function loadRailLines(): Promise<void> {
   });
 }
 
-/** The ground can be worked out before there is a map to raise. */
-export function useShapes(network: Network): void {
-  for (const shape of network.shapes) layShape(shape, network.routes[shape.route]!.mode);
+const laid = new WeakSet<Shape>();
+/** Lays one of the day's shapes on its bridges and in its tunnels, unless it already is. */
+function lay(network: Network, shape: Shape): void {
+  if (laid.has(shape)) return;
+  laid.add(shape);
+  layShape(shape, network.routes[shape.route]!.mode);
+}
+
+/** This long at a time is spent on it, before and after the map shows. */
+const LAY_MS = { loading: 24, shown: 6 };
+
+/**
+ * Lays all shapes, a few at a time, as it takes a phone seconds: first those whose lines are shown,
+ * and the rest while the map is already running. Trips that need theirs sooner have it laid at once.
+ */
+export async function useShapes(network: Network): Promise<void> {
+  lineSets.clear();
+  const wanted = (shape: Shape) => state.lineModes.has(network.routes[shape.route]!.mode);
+  const order = [...network.shapes.filter(wanted), ...network.shapes.filter((s) => !wanted(s))];
+  let until = performance.now() + LAY_MS.loading;
+  for (const shape of order) {
+    if (performance.now() > until) {
+      await new Promise((resolve) => setTimeout(resolve));
+      until = performance.now() + (revealed ? LAY_MS.shown : LAY_MS.loading);
+    }
+    lay(network, shape);
+  }
   // The ground is level under everything that runs on it.
   const onLand = network.shapes.filter((s) => network.routes[s.route]!.mode !== "ferry");
   layStreets(onLand.flatMap(onGround), trackBeds(), stationCut(), Float32Array.from([...underBridges(), ...underTerminal()]));
@@ -51,7 +75,6 @@ export function useShapes(network: Network): void {
 
 export function useNetwork(network: Network): void {
   state.network = network;
-  state.lines = buildLines(network);
   setStationDots(network.stations.map((s, id) => ({
     id,
     position: [s.lon, s.lat],
@@ -74,7 +97,7 @@ async function switchNetwork(): Promise<void> {
   const old = state.network!;
   const network = await fetchNetwork();
   const dayShift = (dayNumber(network.serviceDate) - dayNumber(old.serviceDate)) * 86_400;
-  useShapes(network);
+  void useShapes(network);
   useNetwork(network);
   state.trips.clear();
   state.delays.clear();
@@ -114,6 +137,7 @@ export async function ensureTrips(): Promise<void> {
     if (epoch !== state.epoch) return; // the user jumped elsewhere meanwhile
     for (const trip of trips) {
       if (state.trips.has(trip.id)) continue;
+      lay(network, network.shapes[trip.shape]!);
       const animated = buildAnimatedTrip(trip, network);
       if (!animated) continue;
       applyDelay(animated, state.delays.get(trip.id) ?? 0);
@@ -223,7 +247,17 @@ function steady<T>(): (items: T[]) => T[] {
 const steadyLines = steady<Line>();
 const steadyTrip = steady<AnimatedTrip>();
 const steadyFerries = steady<FerryTrip>();
-export const shownLines = () => steadyLines(state.lines.filter((l) => state.enabled.has(l.mode) && state.lineModes.has(l.mode)));
+export function shownLines(): Line[] {
+  const lines: Line[] = [];
+  for (const mode of MODE_ORDER) {
+    if (!state.enabled.has(mode) || !state.lineModes.has(mode)) continue;
+    const made = linesOf(mode);
+    // One kind at a time.
+    if (!made) break;
+    lines.push(...made);
+  }
+  return steadyLines(lines);
+}
 export const only = (trip: AnimatedTrip) => steadyTrip([trip]);
 
 /** Fetches GPS vehicles; they're only shown live, so nothing is fetched otherwise. */
@@ -286,15 +320,32 @@ export function trails(): Trail[] {
   return trailCache.trails;
 }
 
-function buildLines(network: Network): Line[] {
-  return network.shapes
-    .map((shape) => {
-      const route = network.routes[shape.route]!;
-      const path = thin(shapePath(shape), 0.3, 40);
-      return { path, farPath: thin(path, 5, 150), colorKey: colorKey(route), mode: route.mode };
-    })
-    .sort((a, b) => MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode));
+/** The lines to draw per mode, made when first shown: buses have the most, and seldom are. */
+const lineSets = new Map<Mode, Line[]>();
+/** This long in a picture is spent on making them. */
+const LINES_MS = 8;
+
+function linesOf(mode: Mode): Line[] | null {
+  const network = state.network;
+  if (!network) return null;
+  const known = lineSets.get(mode);
+  if (known) return known;
+  const making = (underway?.network === network && underway.mode === mode ? underway : (underway = {
+    network, mode, shapes: network.shapes.filter((s) => network.routes[s.route]!.mode === mode), lines: [],
+  }));
+  const until = performance.now() + LINES_MS;
+  while (making.lines.length < making.shapes.length) {
+    if (performance.now() > until) return null;
+    const shape = making.shapes[making.lines.length]!;
+    lay(network, shape);
+    const path = thin(shapePath(shape), 0.3, 40);
+    making.lines.push({ path, farPath: thin(path, 5, 150), colorKey: colorKey(network.routes[shape.route]!), mode });
+  }
+  lineSets.set(mode, making.lines);
+  underway = null;
+  return making.lines;
 }
+let underway: { network: Network; mode: Mode; shapes: Shape[]; lines: Line[] } | null = null;
 
 /** Realtime lookups for the station card and the vehicles bound for a station. */
 export const realtime: Realtime = {

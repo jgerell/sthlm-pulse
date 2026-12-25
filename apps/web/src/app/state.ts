@@ -50,7 +50,6 @@ export interface Dot {
 
 export const state = {
   network: null as Network | null,
-  lines: [] as Line[],
   trips: new Map<number, AnimatedTrip>(),
   visibleTrips: [] as AnimatedTrip[],
   enabled: new Set<Mode>(MODE_ORDER),

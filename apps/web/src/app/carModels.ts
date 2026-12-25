@@ -152,7 +152,7 @@ const HALF_VIEW = (36.87 / 2) * RADIANS;
 const FARTHEST_M = 5000;
 
 /** What's in the middle: the map's center or the ridden vehicle, and how many meters around it can be seen. */
-function around(zoom: number): { here: [number, number]; reach: number } {
+export function around(zoom: number, farthest = FARTHEST_M): { here: [number, number]; reach: number } {
   const travel = ride?.travel();
   const at = travel && positionAt(travel, ride!.time());
   const { lng, lat } = map!.getCenter();
@@ -162,8 +162,8 @@ function around(zoom: number): { here: [number, number]; reach: number } {
   const top = Math.min(pitch + HALF_VIEW, 84 * RADIANS);
   const ahead = (height / 2 / Math.tan(HALF_VIEW)) * (Math.cos(pitch) * Math.tan(top) - Math.sin(pitch));
   const aside = ((width / 2) * Math.cos(pitch)) / Math.cos(top);
-  const seen = Math.min(FARTHEST_M, (Math.hypot(ahead, aside) * 1.1 * 39_960) / 2 ** zoom);
-  return { here: at ? [at[0], at[1]] : [lng, lat], reach: ride ? 1500 : seen };
+  const seen = Math.min(farthest, (Math.hypot(ahead, aside) * 1.1 * 39_960) / 2 ** zoom);
+  return { here: at ? [at[0], at[1]] : [lng, lat], reach: ride ? (farthest > FARTHEST_M ? 8000 : 1500) : seen };
 }
 
 const PORTAL: Record<Light, [number, number, number]> = { dawn: [214, 204, 206], day: [255, 255, 255], dusk: [144, 134, 152], night: [110, 114, 130] };

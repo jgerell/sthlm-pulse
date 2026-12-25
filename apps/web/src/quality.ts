@@ -1,13 +1,15 @@
 import type { Map as MapboxMap } from "mapbox-gl/esm";
 
 /** Phones have up to 3 pixels for each point: nobody sees the last ones, but they cost as much to draw. */
-const MOST = 2;
-const STEPS = [MOST, 1.5, 1.15, 1];
+const TOUCH = window.matchMedia("(pointer: coarse)").matches;
+/** A phone begins lower, rather than being slow until it has been measured. */
+const MOST = TOUCH ? 1.6 : 2;
+const STEPS = [2, 1.5, 1.15, 1].filter((step) => step < MOST + 0.01);
 /** Slower than this between pictures (about 36 a second), and the map is drawn with fewer pixels. */
 const SLOW_MS = 28;
-const PICTURES = 90;
+const PICTURES = TOUCH ? 45 : 90;
 /** Tiles are being built just after a change, which is slow in itself. */
-const SETTLE_MS = 4000;
+const SETTLE_MS = TOUCH ? 2500 : 4000;
 /** Fewer pixels have to make it at least this much faster, or it's something else that is slow. */
 const WORTH_IT = 0.9;
 
@@ -27,9 +29,12 @@ interface Size {
   height: number;
 }
 /** Private parts of Mapbox and deck.gl. */
+interface Shadows {
+  _forceDisable?: boolean;
+}
 interface Insides {
   _resizeCanvas?: (width: number, height: number) => void;
-  painter?: Size & { resize: (width: number, height: number) => void };
+  painter?: Size & { _shadowRenderer?: Shadows; shadowRenderer?: Shadows; resize: (width: number, height: number) => void };
   __deck?: { device?: { canvasContext?: { setDrawingBufferSize: (width: number, height: number) => void } } };
 }
 
@@ -58,6 +63,10 @@ export function createQuality(map: MapboxMap): (now: number) => void {
 
   const change = (to: number, now: number) => {
     most = to;
+    // The houses' shadows are a fifth of a close picture. A phone that's fast enough keeps them.
+    const { painter } = map as unknown as Insides;
+    const shadows = painter?._shadowRenderer ?? painter?.shadowRenderer;
+    if (TOUCH && shadows) shadows._forceDisable = to < MOST;
     redraw(map);
     followMap(map);
     waitUntil = now + SETTLE_MS;

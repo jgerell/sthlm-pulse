@@ -65,7 +65,7 @@ export async function loadStations(): Promise<void> {
   mouths.push({ at: track[0]!, toward: track[3]! }, { at: track[track.length - 1]!, toward: track[track.length - 4]! });
   const edge = (side: 0 | 3) => track.map((_, i) => aside(track, i, crossing!.lanes[side]![i]! / 10 + (side ? 3 : -3)));
   const ring = [...edge(0).slice(4, -4), ...edge(3).slice(4, -4).reverse()];
-  footprints.push([[...ring, ring[0]!]]);
+  footprints.track.push([[...ring, ring[0]!]]);
 }
 
 /** The ground that has to go at Gamla stan. */

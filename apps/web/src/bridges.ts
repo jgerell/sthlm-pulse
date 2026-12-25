@@ -68,13 +68,16 @@ const CELL_LON = 0.0008;
 const CELL_LAT = 0.0004;
 const cellOf = (column: number, row: number) => column * 1e6 + row;
 const cells = new Map<number, Stretch[]>();
+/** The same for looking up what a vehicle runs on: a bus has no use for the many tracks. */
+const roadCells = new Map<number, Stretch[]>();
+const railCells = new Map<number, Stretch[]>();
 const faces: Face[] = [];
 /** Roads that lie on a wider deck. */
 const strips: Face[] = [];
 /** Guldbron: so wide that it would lean if its corners were lifted to the ground each on its own. */
 const golden: Face[] = [];
-/** The decks from above, for leaving out the map's own flat bridges below them. */
-export const footprints: Point[][][] = [];
+/** The decks from above, by what they carry, for leaving out the map's own flat bridges below them. */
+export const footprints: Record<"road" | "track" | "walk", Point[][][]> = { road: [], track: [], walk: [] };
 /** What the ground has to stay below, as lon, lat, height and half the width in meters. */
 const under: number[] = [];
 const UNDER_EVERY_M = 4;
@@ -185,13 +188,16 @@ function clearUnder(points: [number, number, number][], half: number): void {
 }
 
 function index(stretch: Stretch): void {
-  const { a, b, reach } = stretch;
+  const { a, b, reach, track } = stretch;
+  const indexes = track === Track.Road ? [cells, roadCells] : track < Track.Walk ? [cells, railCells] : [cells];
   const [reachX, reachY] = [reach / M_LON, reach / M_LAT];
   for (let c = Math.floor((Math.min(a[0], b[0]) - reachX) / CELL_LON); c <= (Math.max(a[0], b[0]) + reachX) / CELL_LON; c++) {
     for (let r = Math.floor((Math.min(a[1], b[1]) - reachY) / CELL_LAT); r <= (Math.max(a[1], b[1]) + reachY) / CELL_LAT; r++) {
-      const there = cells.get(cellOf(c, r));
-      if (there) there.push(stretch);
-      else cells.set(cellOf(c, r), [stretch]);
+      for (const index of indexes) {
+        const there = index.get(cellOf(c, r));
+        if (there) there.push(stretch);
+        else index.set(cellOf(c, r), [stretch]);
+      }
     }
   }
 }
@@ -224,9 +230,10 @@ function build(points: [number, number, number][], width: number, surface: Part,
   const half = Math.abs(width) / 2;
   const edges = edgesOf(points, half);
   const inner = edgesOf(shorten(shorten(points)), half);
-  if (inner.length > 1) {
+  // One lying on a wider deck is covered by that one's.
+  if (inner.length > 1 && width >= 0) {
     const ring = [...inner.map((e) => e.right), ...inner.map((e) => e.left).reverse()];
-    footprints.push([[...ring, ring[0]!]]);
+    footprints[surface === "track" ? "track" : surface === "deck" || sides === "gold" ? "road" : "walk"].push([[...ring, ring[0]!]]);
   }
   const face = (part: Part, ...polygon: [number, number, number][]) => (sides === "gold" ? golden : faces).push({ polygon, part });
   const wall = (part: Part, a: Point, b: Point, topA: number, topB: number, lowA: number, lowB: number) =>
@@ -311,11 +318,13 @@ interface Found {
 function nearest([lon, lat]: Readonly<PathPoint>, kind: Traffic, reach: number, heading?: Point): Found | null {
   if (kind === "ferry") return null;
   const own = TRACK_OF[kind];
+  const there = (own === Track.Road ? roadCells : railCells).get(cellOf(Math.floor(lon / CELL_LON), Math.floor(lat / CELL_LAT)));
+  if (!there) return null;
   let best: Found | null = null;
-  for (const { a, b, track, reach: snap, inLane } of cells.get(cellOf(Math.floor(lon / CELL_LON), Math.floor(lat / CELL_LAT))) ?? []) {
+  for (const { a, b, track, reach: snap, inLane } of there) {
     // Tracks of different kinds share bridges here and there, but a line's own kind
     // comes first: others can be a level up or down. Roads and tracks don't mix.
-    if (track >= Track.Walk || (track === Track.Road) !== (own === Track.Road) || (best?.own && track !== own)) continue;
+    if (best?.own && track !== own) continue;
     // SL's trains are on their real tracks, and never on each other's.
     if ((kind === "metro" || kind === "rail" || kind === "tram") && track !== own) continue;
     const [dx, dy] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];

@@ -47,13 +47,17 @@ export interface Network {
 }
 
 export async function fetchNetwork(): Promise<Network> {
-  // Always revalidate: a copy cached before a server rebuild would not match the trips.
-  const res = await fetch("/api/network", { cache: "no-cache" });
+  // Asked for already by index.html, before this code had loaded. The server has it checked
+  // every time, as a copy from before a rebuild would not match the trips.
+  const res = await fetch("/api/network");
   if (!res.ok) throw new Error(`Failed to load network: HTTP ${res.status}`);
   const network = (await res.json()) as Network;
   for (const shape of network.shapes) {
-    shape.coords = unpack(shape.coords, 1e6, 2);
-    shape.dist = unpack(shape.dist, 10, 1);
+    const { coords, dist } = shape;
+    // Sent as what they differ from the way between the points (see packShape in http.ts).
+    for (let i = 1; i < dist.length; i++) dist[i]! += Math.round(Math.sqrt((coords[i * 2]! * 0.568) ** 2 + (coords[i * 2 + 1]! * 1.1132) ** 2));
+    shape.coords = unpack(coords, 1e6, 2);
+    shape.dist = unpack(dist, 10, 1);
   }
   network.busStops = unpack(network.busStops, 1, 4).map((v, i) => (i % 4 === 1 || i % 4 === 2 ? v / 1e6 : v));
   return network;
