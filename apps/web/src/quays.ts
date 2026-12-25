@@ -34,8 +34,11 @@ const TUNNELS: Mouth[] = [
   { left: [18.070680, 59.320999], right: [18.070731, 59.320921], foot: 2.35, openings: 2, low: true },
   // Söderledstunneln with its exit, the railway beside it, and the way in from Söder Mälarstrand.
   { left: [18.068700, 59.320500], right: [18.068194, 59.320439], foot: 10.9, openings: 3 },
-  { left: [18.068159, 59.320436], right: [18.067976, 59.320414], foot: 14.6, openings: 1 },
+  { left: [18.068159, 59.320436], right: [18.067976, 59.320414], foot: 8.5, openings: 1 },
   { left: [18.068925, 59.320543], right: [18.068808, 59.320533], foot: 5.9, openings: 1 },
+  // The railway under Riddarholmen, in the south and in the north.
+  { left: [18.065614, 59.324523], right: [18.065776, 59.324557], foot: 0.6, openings: 1 },
+  { left: [18.064663, 59.325585], right: [18.064517, 59.325535], foot: 0.9, openings: 1 },
 ];
 const TUNNEL = { opening: 4.7, frame: 0.9 };
 const LOW_TUNNEL = { opening: 2.7, frame: 0.35 };

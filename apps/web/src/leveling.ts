@@ -124,14 +124,19 @@ function nearest(size: number, marked: Uint8Array): { away: Float32Array; at: In
       const i = direction > 0 ? n : away.length - 1 - n;
       let best = away[i]!;
       if (best === 0) continue;
-      for (let k = 0; k < 4; k++) {
-        const j = i - (k === 0 ? 1 : size + k - 2) * direction;
-        const length = away[j]! + (k === 0 || k === 2 ? 1 : Math.SQRT2);
-        if (length < best) {
-          best = length;
-          at[i] = at[j]!;
-        }
-      }
+      let from = i;
+      const beside = i - direction;
+      const above = i - size * direction;
+      let length = away[beside]! + 1;
+      if (length < best) [best, from] = [length, beside];
+      length = away[above + direction]! + Math.SQRT2;
+      if (length < best) [best, from] = [length, above + direction];
+      length = away[above]! + 1;
+      if (length < best) [best, from] = [length, above];
+      length = away[above - direction]! + Math.SQRT2;
+      if (length < best) [best, from] = [length, above - direction];
+      if (from === i) continue;
+      at[i] = at[from]!;
       away[i] = best;
     }
   }
@@ -190,6 +195,8 @@ export interface Land {
   water: Float32Array;
   /** Samples from land. */
   out: Float32Array;
+  /** The nearest sample that is water; -1 if there is none. */
+  shore: Int32Array;
 }
 
 /**
@@ -211,7 +218,7 @@ export function levelLand(raw: Float32Array, size: number, shores?: Uint8Array):
   // The land goes on out under the water, so it isn't pulled down when it's evened out.
   const whole = clear.map((_, i) => (land.at[i]! < 0 ? 0 : bank(land.at[i]!)));
   const levels = terrace(whole, size);
-  return { size, ground: soften(levels, size, SOFT), levels, low, water, out: land.away };
+  return { size, ground: soften(levels, size, SOFT), levels, low, water, out: land.away, shore: shore.at };
 }
 
 /** Land without streets, for the map from far off. */
@@ -238,18 +245,19 @@ export function layGround(land: Land, column: number, row: number, size: number,
   let dry: Float32Array = new Float32Array(size * size);
   const wet = new Float32Array(size * size);
   const level = new Float32Array(size * size);
-  const shore = nearest(land.size, land.low);
+  const { ground, low, water, shore } = land;
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
-      const [x, y] = [column + c / 2, row + r / 2];
-      const i = Math.floor(y) * land.size + Math.floor(x);
-      const [right, down] = [x % 1 ? 1 : 0, y % 1 ? land.size : 0];
-      const near = [i, i + right, i + down, i + right + down];
+      // Every other one lies between two of the land's samples.
+      const i = (row + (r >> 1)) * land.size + column + (c >> 1);
+      const right = i + (c & 1);
+      const down = r & 1 ? land.size : 0;
       const at = r * size + c;
-      dry[at] = near.reduce((sum, j) => sum + land.ground[j]!, 0) / 4;
-      const low = near.filter((j) => land.low[j]);
-      level[at] = land.water[low[0] ?? Math.max(0, shore.at[i]!)]!;
-      wet[at] = (shores ? shores[at] && low.length : low.length > 2) ? 1 : 0;
+      dry[at] = (ground[i]! + ground[right]! + ground[i + down]! + ground[right + down]!) / 4;
+      const lows = low[i]! + low[right]! + low[i + down]! + low[right + down]!;
+      const from = low[i] ? i : low[right] ? right : low[i + down] ? i + down : low[right + down] ? right + down : Math.max(0, shore[i]!);
+      level[at] = water[from]!;
+      wet[at] = (shores ? shores[at] && lows : lows > 2) ? 1 : 0;
     }
   }
   const beside = [true, false].map((minor) => layStreets(dry, land, column, row, size, streets.filter((street) => street.minor === minor), left, top));
@@ -424,6 +432,13 @@ interface Beside {
   ashore: Float32Array;
 }
 
+/** How much a street's points count in its height, by how far along it they are. */
+const ALONG = Float64Array.from({ length: STREET_REACH + 1 }, (_, k) => Math.exp(-(k ** 2) / 128));
+
+/** How much a street counts by the square of the distance to it, in steps: working it out for each sample takes most of a second. */
+const WEIGHT_STEPS = 256;
+const WEIGHTS = Float64Array.from({ length: Math.ceil((STREET_HALF + STREET_FADE) ** 2 * WEIGHT_STEPS) + 2 }, (_, k) => Math.exp((-STREET_RULE * k) / WEIGHT_STEPS) + 1e-12);
+
 const bankAt = (away: number) => STREET_BANK * Math.max(0, away - STREET_HALF);
 
 /** Lays streets into the leveled ground, flat across and even along. */
@@ -439,6 +454,7 @@ function layStreets(ground: Float32Array, land: Land, column: number, row: numbe
     away: new Float32Array(ground.length).fill(Infinity),
     ashore: new Float32Array(ground.length).fill(Infinity),
   };
+  const { ceiling, ceilingAway, floor, floorAway, away: nearby, ashore } = beside;
   const reach = STREET_HALF + STREET_FADE;
   for (const { points, start, end, heights } of streets) {
     const profile = heights ?? streetProfile(land, column, row, points, left, top);
@@ -450,48 +466,58 @@ function layStreets(ground: Float32Array, land: Land, column: number, row: numbe
       let total = 0;
       for (let k = Math.max(0, p - STREET_REACH); k <= p + STREET_REACH && k < profile.length; k++) {
         if (profile[k] === Infinity) continue;
-        const weight = Math.exp(-((k - p) ** 2) / 128);
+        const weight = ALONG[Math.abs(k - p)]!;
         sum += profile[k]! * weight;
         total += weight;
       }
       return sum / total;
     };
-    let next = heightAt(start);
+    // Not worked out yet.
+    let next = NaN;
     for (let p = start; p < end; p++) {
-      const here = next;
+      const x = points[p * 2]! - left;
+      const y = points[p * 2 + 1]! - top;
+      if (x < -reach || y < -reach || x > size - 1 + reach || y > size - 1 + reach) {
+        next = NaN;
+        continue;
+      }
+      const here = Number.isNaN(next) ? heightAt(p) : next;
       const last = p + 1 >= profile.length;
       next = last ? here : heightAt(p + 1);
       if (here === Infinity) continue;
-      const [x, y] = [points[p * 2]! - left, points[p * 2 + 1]! - top];
       // The stretch to the next point, for the distance to the street and not to its points.
       const goesOn = !last && next !== Infinity;
-      const [dx, dy] = goesOn ? [points[p * 2 + 2]! - left - x, points[p * 2 + 3]! - top - y] : [0, 0];
+      const dx = goesOn ? points[p * 2 + 2]! - left - x : 0;
+      const dy = goesOn ? points[p * 2 + 3]! - top - y : 0;
       const length = dx * dx + dy * dy || 1;
       for (let row = Math.max(0, Math.ceil(y - reach)); row <= Math.min(size - 1, y + reach); row++) {
         for (let column = Math.max(0, Math.ceil(x - reach)); column <= Math.min(size - 1, x + reach); column++) {
           const along = Math.min(1, Math.max(0, ((column - x) * dx + (row - y) * dy) / length));
-          const [east, south] = [column - x - dx * along, row - y - dy * along];
-          const away = Math.sqrt(east * east + south * south);
+          const east = column - x - dx * along;
+          const south = row - y - dy * along;
+          const square = east * east + south * south;
+          if (square >= reach * reach) continue;
+          const away = Math.sqrt(square);
           const close = Math.min(1, 1 - (away - STREET_HALF) / STREET_FADE);
-          if (close <= 0) continue;
           const i = row * size + column;
           const height = goesOn ? here + (next - here) * along : here;
           // The nearest street decides: another one close by can lie far below.
-          const weight = Math.exp(-STREET_RULE * away * away) + 1e-12;
+          const step = Math.floor(square * WEIGHT_STEPS);
+          const weight = WEIGHTS[step]! + (WEIGHTS[step + 1]! - WEIGHTS[step]!) * (square * WEIGHT_STEPS - step);
           sums[i]! += height * weight;
           totals[i]! += weight;
           share[i] = Math.max(share[i]!, close * close * (3 - 2 * close));
-          if (away < beside.away[i]!) beside.away[i] = away;
-          if (heights && away < beside.ashore[i]!) beside.ashore[i] = away;
+          if (away < nearby[i]!) nearby[i] = away;
+          if (heights && away < ashore[i]!) ashore[i] = away;
           const bank = bankAt(away);
           // A meter for each sample away: of a street's many points the nearest is to count.
-          if (height + bank + away < beside.ceiling[i]! + beside.ceilingAway[i]!) {
-            beside.ceiling[i] = height + bank;
-            beside.ceilingAway[i] = away;
+          if (height + bank + away < ceiling[i]! + ceilingAway[i]!) {
+            ceiling[i] = height + bank;
+            ceilingAway[i] = away;
           }
-          if (height - bank - away > beside.floor[i]! - beside.floorAway[i]!) {
-            beside.floor[i] = height - bank;
-            beside.floorAway[i] = away;
+          if (height - bank - away > floor[i]! - floorAway[i]!) {
+            floor[i] = height - bank;
+            floorAway[i] = away;
           }
         }
       }
@@ -570,6 +596,12 @@ export const GROUND_ZOOM = LAND_ZOOM + 1;
  * Any finer, and Mapbox finds no ground for its landmarks, whose tiles are of this zoom level: they'd stand at the sea's.
  */
 export const CLOSE_ZOOM = GROUND_ZOOM + 1;
+
+/** Which of the workers makes a tile: always the same one for tiles made of the same land. */
+export function makerOf(z: number, x: number, y: number, workers: number): number {
+  const closer = Math.max(0, z - LAND_ZOOM);
+  return ((x >> closer) + 2 * (y >> closer)) % workers;
+}
 
 /** What Mapbox's workers ask ground.worker.ts for, and get back. */
 export type ChannelRequest = { id: string; z: number; x: number; y: number };

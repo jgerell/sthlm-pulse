@@ -9,11 +9,12 @@ the city are kept as they are in the file, unless they go over the metro, but co
 the street where they end.
 """
 import collections
+import json
 import math
 
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
-from shapely.ops import polygonize, unary_union
+from shapely.ops import polygonize, substring, unary_union
 from shapely.strtree import STRtree
 
 ROAD, METRO, WALK, GOLD, SPAN = 0, 2, 4, 5, 6
@@ -27,7 +28,8 @@ LARGE_M = 300
 ABOVE_M = 0.12
 BESIDE_M = 22
 SMALLEST_M = 10
-NEAR_METRO_M = 90
+RAILS = "apps/web/src/data/rails.json"
+NEAR_METRO_M, NEAR_TRAINS_M = 90, 12
 # Streets pass at least this far above its rails.
 OVER_METRO_M = 5.6
 BESIDE_TRACKS_M = 10
@@ -48,6 +50,10 @@ KNOWN_HEIGHTS = [
     [(18.06887, 59.320538, 5.9), (18.068835, 59.320628, 6.3), (18.068782, 59.320709, 7), (18.068694, 59.320781, 7.6), (18.06836, 59.321086, 7.9), (18.068254, 59.321176, 7.3), (18.068043, 59.321347, 6.2)],
     [(18.028430, 59.345490, 19.9), (18.028095, 59.345256, 19.4), (18.027691, 59.345032, 20.6), (18.026969, 59.344708, 24.8)],
 ]
+
+
+# Decks that went on as wide as they are where the road splits into ramps: their end, and where it does.
+TOO_LONG = {(18.059709, 59.328782): (18.06046, 59.32796), (18.059814, 59.328851): (18.06064, 59.32801)}
 
 
 def meters(p):
@@ -100,6 +106,17 @@ def in_gamla_stan(row):
     return GAMLA_STAN[0] < row[2] < GAMLA_STAN[2] and GAMLA_STAN[1] < row[3] < GAMLA_STAN[3]
 
 
+def rails():
+    """The other trains' tracks in the open (rail.py), like the metro's rows."""
+    out = []
+    with open(RAILS) as f:
+        found = json.load(f)["tracks"]
+    for width, *steps in found:
+        spots = np.cumsum(np.array(steps).reshape(-1, 3), axis=0) / (1e6, 1e6, 100)
+        out.append([METRO, width, *map(float, spots.ravel())])
+    return out
+
+
 def over_tracks(rows):
     """Tells whether a line goes over the metro where it lies on the ground."""
     tree = STRtree([LineString(spots_of(row)) for row in rows if row[0] == METRO and row[1] < 0])
@@ -109,6 +126,7 @@ def over_tracks(rows):
 def build(elements, streets, old, height, box):
     """The new rows, and stubs of street that hold the ground up where decks end without one."""
     inside = lambda p: box[0] < p[0] < box[2] and box[1] < p[1] < box[3]
+    old = [cut(row) for row in old]
     is_over = over_tracks(old)
     ways, outlines = {}, {}
     for e in elements:
@@ -144,7 +162,12 @@ def build(elements, streets, old, height, box):
         if row[0] == METRO and not in_gamla_stan(row):
             for (x, y, z), _ in pieces([(*meters(row[i:i + 2]), row[i + 2]) for i in range(2, len(row), 3)], 4):
                 metro.add((x, y), z, row[1] < 0)
-    near_metro = lambda run, points: any(metro.nearest(meters(points[p]), NEAR_METRO_M) for p in run)
+    trains = Near()
+    for row in rails():
+        for (x, y, z), _ in pieces(spots_of(row), 4):
+            if inside(degrees(x, y)):
+                trains.add((x, y), z)
+    near_tracks = lambda run, points: any(metro.nearest(meters(points[p]), NEAR_METRO_M) or trains.nearest(meters(points[p]), NEAR_TRAINS_M) for p in run)
 
     # Every way as points, joined at the ends they share and to the ones right beside.
     points, node, lines, links = [], {}, {}, collections.defaultdict(dict)
@@ -205,9 +228,12 @@ def build(elements, streets, old, height, box):
         if extent > LARGE_M and not all(ways[n][0] for n in numbers):
             # The walks along a large bridge are level with it.
             roads = {n for n in numbers if not ways[n][0]}
-            # Parts that aren't in the file are made like the others, from where they cross the metro and on.
+            # Parts that aren't in the file are made like the others, from where they cross the tracks and on.
             missing = {n for n in roads if is_missing(lines[n])}
-            made = {n for n in missing if near_metro(lines[n], points)}
+            # But Centralbron runs beside and under the metro's roof at Gamla stan, not over its tracks.
+            hidden = {n for n in missing if ways[n][1].get("name") == "Centralbron" and any(GAMLA_STAN[1] < points[p][1] < GAMLA_STAN[3] for p in lines[n])}
+            missing -= hidden
+            made = {n for n in missing if near_tracks(lines[n], points)}
             for n in (more := list(made)):
                 near = {q for p in lines[n] for q in owners[p]} & missing - made
                 made |= near
@@ -264,6 +290,10 @@ def build(elements, streets, old, height, box):
                 track = metro.nearest(meters(points[p]), 3)
                 if track and track[2] and heights[p] < track[1] + OVER_METRO_M - 0.01:
                     low[p] = track[1] + OVER_METRO_M
+                track = trains.nearest(meters(points[p]), 3)
+                # Not where the trains are the ones on a bridge.
+                if track and -4 < heights[p] - track[1] < OVER_METRO_M - 0.01:
+                    low[p] = max(low.get(p, -99), track[1] + OVER_METRO_M)
             if not low:
                 break
             pins |= low
@@ -294,9 +324,10 @@ def build(elements, streets, old, height, box):
         if deck:
             return abs(old[deck[3]][1])
         lanes = tags.get("lanes", "")
-        return 3.3 * int(lanes) + 1 if lanes.isdigit() else 5.5 if tags.get("oneway") == "yes" else 7.5
+        return round(3.3 * int(lanes) + 1, 1) if lanes.isdigit() else 5.5 if tags.get("oneway") == "yes" else 7.5
 
     lying = {}
+    in_air = [LineString(spots_of(row)) for row in rails() if row[1] == 0]
     for named, shape in outlines.values():
         rect = shape.minimum_rotated_rectangle
         if rect.is_empty or shape.area < 0.72 * rect.area or shape.geom_type != "Polygon":
@@ -305,6 +336,9 @@ def build(elements, streets, old, height, box):
         sides = [(math.dist(corners[i], corners[i + 1]), i) for i in (0, 1)]
         (across, short), (along, _) = sorted(sides)
         if along > LARGE_M or along < SMALLEST_M:
+            continue
+        # A railway bridge: the walk on it is only at the side of the tracks.
+        if any(line.intersection(shape).length > 0.5 * along for line in in_air if line.intersects(shape)):
             continue
         on = {n for n, run in lines.items() if n not in large and sum(shape.buffer(2).contains(Point(meters(points[p]))) for p in run) > 0.7 * len(run)}
         if not on:
@@ -385,7 +419,45 @@ def build(elements, streets, old, height, box):
 
     kept = [row if row[0] else meet(row, ground, old, decks) for row in old if row[0] in (METRO, SPAN) or row[0] < WALK and not (row[0] == ROAD and row[1] > 0 and replaced(row)) and row[1] >= 0]
     print(f"{len(rows)} bridges made, {len(kept)} kept of {len(old)}, {len(stubs)} without a street")
-    return over_metro(join(kept + rows, len(kept), ground, ways)), stubs
+    return beside_rails(over_metro(join(kept + rows, len(kept), ground, ways))), stubs
+
+
+# A road or walk along the trains on their bridge is this close to them, and leaves this to a track's middle.
+ALONG_M, CLEAR_OF_TRACK_M = 9, 2.2
+
+
+def beside_rails(rows):
+    """Årstabron has a road and a walk beside its tracks: they are as high as these, and not in their way."""
+    tracks = Near()
+    for row in rails():
+        if row[1] == 0:
+            for (x, y, z), way in pieces(spots_of(row), 4):
+                tracks.add((x, y), z, way)
+    out = []
+    for row in rows:
+        if row[0] not in (ROAD, WALK) or row[1] < 0 or row[0] == ROAD and in_gamla_stan(row):
+            out.append(row)
+            continue
+        found = []
+        for spot, way in pieces(spots_of(row), 6):
+            near = min((t for t in tracks.around(spot[:2], ALONG_M) if abs(t[2][0] * way[0] + t[2][1] * way[1]) > 0.97), key=lambda t: t[0], default=None)
+            found.append((spot, near))
+        beside = [near for _, near in found if near]
+        if len(found) < 20 or len(beside) < 0.6 * len(found):
+            out.append(row)
+            continue
+        width = min(row[1], round(2 * (sorted(near[0] for near in beside)[len(beside) // 4] - CLEAR_OF_TRACK_M), 1))
+        # Eased to the height the deck has where it leaves the tracks.
+        line, off = [], [near[1] - spot[2] if near else None for spot, near in found]
+        known = [i for i, up in enumerate(off) if up is not None]
+        smooth = np.interp(range(len(off)), [0, *known, len(off) - 1] if known[0] and known[-1] < len(off) - 1 else known, [0, *(off[i] for i in known), 0] if known[0] and known[-1] < len(off) - 1 else [off[i] for i in known])
+        for (spot, _), up in zip(found, smooth):
+            if not line or math.dist(line[-1][:2], spot[:2]) > 1:
+                line.append((*spot[:2], spot[2] + float(up)))
+        print("beside the trains:", row[0], round(line[0][2], 1), "to", round(line[-1][2], 1), "m up,", row[1], "wide, now", width)
+        if width > 1.5:
+            out.append(row_of(row[0], width, line))
+    return out
 
 
 # A deck this much too low over a track, or right in it, is lifted, and those around with it.
@@ -394,7 +466,7 @@ LIFT_BELOW_M, LIFT_ABOVE_M, LIFT_FADE_M = 4.6, -2.5, 85
 
 def over_metro(rows):
     """Lifts large bridges where trains go under them, and everything that is part of them there."""
-    tracks = [LineString(spots_of(row)) for row in rows if row[0] == METRO and not in_gamla_stan(row)]
+    tracks = [LineString(spots_of(row)) for row in [*(r for r in rows if r[0] == METRO), *rails()] if not in_gamla_stan(row)]
     tree, spots = STRtree(tracks), []
     for row in rows:
         if row[0] != ROAD or row[1] < 0:
@@ -410,7 +482,7 @@ def over_metro(rows):
                         spots.append((p.x, p.y, OVER_METRO_M - above))
     if not spots:
         return rows
-    print(len(spots), "crossings with the metro lifted, at", {tuple(round(d, 3) for d in degrees(x, y)) for x, y, _ in spots})
+    print(len(spots), "crossings with trains lifted")
 
     def lift(x, y, z):
         most = 0
@@ -480,6 +552,16 @@ def spots_of(row):
 
 def row_of(track, width, line):
     return [track, width, *(v for x, y, z in line for v in (*(round(d, 6) for d in degrees(x, y)), round(z, 2)))]
+
+
+def cut(row):
+    """A deck without what's too long of it."""
+    split = TOO_LONG.get(tuple(row[-3:-1]))
+    if not split:
+        return row
+    line = spots_of(row)
+    path = LineString(line)
+    return row_of(*row[:2], substring(path, 0, path.project(Point(meters(split)))).coords)
 
 
 def way_out(line, end):

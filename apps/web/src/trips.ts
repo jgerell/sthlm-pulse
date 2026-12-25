@@ -57,8 +57,8 @@ const decks = new WeakMap<Shape, Map<number, number>>();
  */
 export function layShape(shape: Shape, mode: Mode): void {
   const onRails = mode !== "bus" && mode !== "ferry";
-  // The metro's lines are its real tracks already.
-  if (onRails && mode !== "metro") {
+  // The metro's and the commuter trains' lines are their real tracks already.
+  if (mode === "tram") {
     spreadStalls(shape);
     dropSpikes(shape);
   }
@@ -286,7 +286,7 @@ function roundCorners(shape: Shape): void {
 function layInTunnels(shape: Shape, mode: Mode): void {
   if (mode === "bus" || mode === "ferry") return;
   const { coords, dist } = shape;
-  const onTrack = mode === "metro";
+  const onTrack = mode === "metro" || mode === "rail";
   const decksThere = decks.get(shape);
   interface Spot { lon: number; lat: number; d: number; height?: number; own: boolean; shift?: [number, number]; deep?: number }
   const spots: Spot[] = [];
@@ -300,7 +300,7 @@ function layInTunnels(shape: Shape, mode: Mode): void {
     for (let n = 1; n <= pieces; n++) {
       const f = n / pieces;
       const [x, y] = [ax + (lon - ax) * f, ay + (lat - ay) * f];
-      // A bridge's height goes on past its end, but the metro's tunnels begin where they do.
+      // A bridge's height goes on past its end, but the real tracks' tunnels begin where they do.
       const track = i && (onTrack || !decksThere?.has(i)) ? trackInTunnel([x, y], mode, heading, before) : null;
       before = track?.[2];
       spots.push({
@@ -532,6 +532,79 @@ export function buildAnimatedTrip(trip: Trip, network: Network): AnimatedTrip | 
     dist: along,
     delay: 0,
   };
+}
+
+/** The part of a trip between two times, for its trail: all of the day's routes are millions of triangles. */
+export function partOf({ path, timestamps }: Travel, from: number, to: number): { path: PathPoint[]; timestamps: number[] } | null {
+  const n = timestamps.length;
+  if (n < 2 || timestamps[n - 1]! < from || timestamps[0]! > to) return null;
+  // The last point before, and the first after.
+  let start = firstFrom(timestamps, from) - 1;
+  let end = firstFrom(timestamps, to);
+  start = Math.max(0, start);
+  end = Math.min(n - 1, end);
+  return end > start ? { path: path.slice(start, end + 1), timestamps: timestamps.slice(start, end + 1) } : null;
+}
+
+/** Index of the first time that is no earlier than this one. */
+function firstFrom(timestamps: ArrayLike<number>, t: number): number {
+  let [low, high] = [0, timestamps.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (timestamps[middle]! < t) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * A line without the points that move it less than a tolerance in meters, to the side or in height.
+ * Some are left on long straights, where the line follows the ground.
+ */
+export function thin(path: PathPoint[], tolerance: number, longest: number): PathPoint[] {
+  const [kx, ky] = [111_320 * Math.cos((path[0]![1] * Math.PI) / 180), 111_320];
+  const keep = new Uint8Array(path.length);
+  keep[0] = keep[path.length - 1] = 1;
+  // Where it gets a height of its own, or loses it.
+  for (let i = 1; i < path.length; i++) if ((path[i]![2] === undefined) !== (path[i - 1]![2] === undefined)) keep[i] = keep[i - 1] = 1;
+  const parts: [number, number][] = [];
+  for (let i = 1, from = 0; i < path.length; i++) {
+    if (!keep[i]) continue;
+    parts.push([from, i]);
+    from = i;
+  }
+  for (let part = parts.pop(); part; part = parts.pop()) {
+    const [from, to] = part;
+    if (to - from < 2) continue;
+    const [a, b] = [path[from]!, path[to]!];
+    const [ax, ay, az] = [a[0], a[1], a[2] ?? 0];
+    const [dx, dy, dz] = [(b[0] - ax) * kx, (b[1] - ay) * ky, (b[2] ?? 0) - az];
+    const length = dx * dx + dy * dy;
+    let worst = (from + to) >> 1;
+    let off = -1;
+    // Plain numbers and squares: this runs over every point of every line, many times.
+    for (let i = from + 1; i < to; i++) {
+      const p = path[i]!;
+      const x = (p[0] - ax) * kx;
+      const y = (p[1] - ay) * ky;
+      const f = length ? Math.min(1, Math.max(0, (x * dx + y * dy) / length)) : 0;
+      const east = x - dx * f;
+      const north = y - dy * f;
+      const up = (p[2] ?? 0) - az - dz * f;
+      const away = east * east + north * north + up * up;
+      if (away > off) {
+        worst = i;
+        off = away;
+      }
+    }
+    if (off <= tolerance * tolerance) {
+      if (length <= longest * longest) continue;
+      worst = (from + to) >> 1;
+    }
+    keep[worst] = 1;
+    parts.push([from, worst], [worst, to]);
+  }
+  return path.filter((_, i) => keep[i]);
 }
 
 /** Shifts a trip in time to match its realtime delay. */

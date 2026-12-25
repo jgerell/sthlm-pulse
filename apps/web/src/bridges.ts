@@ -43,7 +43,7 @@ const M_LAT = 111_320;
 const M_LON = 56_800;
 /** Timetable lines this close to a bridge, in meters, are moved onto it. */
 const SNAP_M = 14;
-/** Buses have been laid in their lane on the street, and the metro on its track, so on a deck they stay there. */
+/** Buses have been laid in their lane on the street, and the metro and commuter trains on their tracks, so on a deck they stay there. */
 const IN_LANE_M = 6;
 /** A road is drawn this much above the wider deck it lies on. */
 const LIFT_ROADS = liftAbove(0.1);
@@ -82,12 +82,22 @@ const UNDER_EVERY_M = 4;
 const UNDER_END_M = 0.25;
 const UNDER_M = 1.2;
 const UNDER_FROM_M = 12;
-/** The metro's tracks where they lie on the ground, as lon, lat and height: scripts/tracks.py marks them with this width. */
+/** Tracks where they lie on the ground, as lon, lat and height: scripts/tracks.py and rail.py mark them with this width. */
 const beds: Float32Array[] = [];
+/** The metro's and the trains' tracks in the open, as lon, lat and the rails' height. */
+const openRails: Vertex[][] = [];
+export const railsInOpen = (): readonly Vertex[][] => openRails;
+/** The trains' platforms in the open, as outlines with the height of their top. */
+const platforms: Vertex[][] = [];
+export const trainPlatforms = (): readonly Vertex[][] => platforms;
+/** The ground is only dug out for trains in here: farther out it's enough that it's laid level under them. */
+const isInCity = ([lon, lat]: Vertex): boolean => lon > 17.9 && lon < 18.2 && lat > 59.2 && lat < 59.42;
 const ON_GROUND = -1;
 /** The rails lie this much above the ground, which is dug out on either side of the track's middle. */
 const BED_M = 0.3;
 const BED_HALF_M = 3;
+/** Trains' tracks lie side by side at different heights, and the ground between its samples must not come up over the lower one. */
+const YARD_HALF_M = 6;
 /** Where the ground is to stay below the bridges. */
 export const underBridges = (): readonly number[] => under;
 /** What the ground is laid level under, at its height. */
@@ -95,33 +105,55 @@ export const trackBeds = (): readonly Float32Array[] => beds;
 
 export async function loadBridges(): Promise<void> {
   if (faces.length) return;
-  const { default: bridges } = await import("./data/bridges.json");
+  const [{ default: bridges }, { default: rails }] = await Promise.all([import("./data/bridges.json"), import("./data/rails.json")]);
   const later: (() => void)[] = [];
-  for (const [deck, [track, width, ...flat]] of (bridges as number[][]).entries()) {
-    const points: [number, number, number][] = [];
+  const rows: { track: Track; width: number; points: Vertex[] }[] = (bridges as number[][]).map(([track, width, ...flat]) => {
+    const points: Vertex[] = [];
     for (let i = 0; i < flat.length; i += 3) points.push([flat[i]!, flat[i + 1]!, flat[i + 2]!]);
+    return { track: track!, width: width!, points };
+  });
+  for (const row of rails.tracks) rows.push({ track: Track.Rail, width: row[0]!, points: unpack(row) });
+  for (const row of rails.platforms) platforms.push(unpack(row));
+  for (const row of rails.bridges) rows.push({ track: Track.Span, width: row[0]!, points: unpack(row) });
+  for (const [deck, { track, width, points }] of rows.entries()) {
     const length = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
     const reach = track === Track.Tram && length > LONG_M ? SNAP_LONG_M : SNAP_M;
-    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track: track as Track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width!) / 2), half: Math.max(0, width!) / 2, deck }));
-    if (track === Track.Road || track! >= Track.Walk) clearUnder(points, Math.abs(width!) / 2);
-    if (track === Track.Metro) {
-      if (width === ON_GROUND) layBed(points);
+    points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width) / 2), half: Math.max(0, width) / 2, deck }));
+    if (track === Track.Road || track >= Track.Walk) clearUnder(points, Math.abs(width) / 2);
+    if (track === Track.Metro || track === Track.Rail) {
+      openRails.push(points);
+      if (width === ON_GROUND) layBed(points, track === Track.Metro ? BED_HALF_M : isInCity(points[0]!) ? YARD_HALF_M : 0);
       continue;
     }
-    later.push(() => build(points, width!, track === Track.Road ? "deck" : track === Track.Walk || track === Track.Gold ? "walk" : "track", track === Track.Gold ? "gold" : "side", deck));
+    later.push(() => build(points, width, track === Track.Road ? "deck" : track === Track.Walk || track === Track.Gold ? "walk" : "track", track === Track.Gold ? "gold" : "side", deck));
   }
   // Once all are known: a parapet stops where another bridge joins.
   for (const make of later) make();
 }
 
-function layBed(points: [number, number, number][]): void {
+/** A row of rails.json: steps in millionths of a degree and centimeters after its width. */
+function unpack(row: number[]): Vertex[] {
+  const points: Vertex[] = [];
+  let [lon, lat, up] = [0, 0, 0];
+  for (let i = 1; i < row.length; i += 3) {
+    lon += row[i]!;
+    lat += row[i + 1]!;
+    up += row[i + 2]!;
+    points.push([lon / 1e6, lat / 1e6, up / 100]);
+  }
+  return points;
+}
+
+/** Lays the ground level under a track, and digs it out `half` a width to both sides. */
+function layBed(points: Vertex[], half: number): void {
   beds.push(Float32Array.from(points.flatMap(([lon, lat, z]) => [lon, lat, z - BED_M])));
+  if (!half) return;
   points.slice(1).forEach((b, i) => {
     const a = points[i]!;
     const pieces = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT) / UNDER_EVERY_M));
     for (let n = 0; n < pieces; n++) {
       const f = n / pieces;
-      under.push(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f - BED_M, -BED_HALF_M);
+      under.push(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f - BED_M, -half);
     }
   });
 }
@@ -275,6 +307,8 @@ function nearest([lon, lat]: Readonly<PathPoint>, kind: Traffic, reach: number, 
     // Tracks of different kinds share bridges here and there, but a line's own kind
     // comes first: others can be a level up or down. Roads and tracks don't mix.
     if (track >= Track.Walk || (track === Track.Road) !== (own === Track.Road) || (best?.own && track !== own)) continue;
+    // The metro and the commuter trains are on their real tracks, and never on each other's.
+    if ((kind === "metro" || kind === "rail") && track !== own) continue;
     const [dx, dy] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
     const [px, py] = [(lon - a[0]) * M_LON, (lat - a[1]) * M_LAT];
     const length = Math.hypot(dx, dy);
@@ -297,8 +331,8 @@ export function surfaceAt(point: PathPoint, kind?: Traffic): number {
   // SL's lines have been laid on the bridges; GPS can be some meters off.
   const deck = kind && onDeck(point, kind)[2];
   if (deck === undefined) return ground;
-  // The metro's bed goes in under higher ground at a tunnel's mouth.
-  return kind === "metro" ? deck * groundScale() : Math.max(ground, deck * groundScale());
+  // The tracks' bed goes in under higher ground at a tunnel's mouth.
+  return kind === "metro" || kind === "rail" || kind === "regional" ? deck * groundScale() : Math.max(ground, deck * groundScale());
 }
 
 /** A position with the height of the bridge it's on, for deck.gl's layers. */
@@ -336,7 +370,7 @@ export function layOnBridges(a: Readonly<PathPoint>, b: Readonly<PathPoint>, kin
     if (here || before || next || n === steps) {
       const point = at(n);
       const deck = here?.point;
-      const inLane = here && (kind === "bus" || kind === "metro") && here.away < here.inLane;
+      const inLane = here && (kind === "bus" || kind === "metro" || kind === "rail") && here.away < here.inLane;
       if (deck && inLane) out.push({ share: n / steps, point: [...point, deck[2]] });
       else out.push({ share: n / steps, point: deck ?? point, shift: deck && [deck[0] - point[0], deck[1] - point[1]] });
     }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, relative, sep } from "node:path";
@@ -18,17 +19,25 @@ const TYPES: Record<string, string> = {
 
 const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".bin", ".pbf"]);
 
+/** The houses come in many small files that seldom change: a day-old one is shown while a new one is fetched. */
+function cacheFor(urlPath: string): string {
+  if (urlPath.startsWith("/assets/")) return "public, max-age=31536000, immutable";
+  if (urlPath.startsWith("/houses/")) return "public, max-age=86400, stale-while-revalidate=2592000";
+  return "no-cache";
+}
+
 interface WebFile {
   type: string;
   body: Buffer;
   gzipped: Buffer | null;
   cacheControl: string;
+  etag: string;
 }
 
 /**
  * Serves the built web app (`vite build` output) from memory. Files under
  * `assets/` have content hashes in their names, so they can be cached for good;
- * everything else is revalidated. Returns null when there is no build, as in
+ * the houses for a day, and everything else is revalidated with its ETag. Returns null when there is no build, as in
  * development, where Vite serves the app.
  */
 export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse) => boolean) | null {
@@ -49,7 +58,8 @@ export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse
         type: TYPES[ext] ?? "application/octet-stream",
         body,
         gzipped: COMPRESSIBLE.has(ext) ? gzipSync(body) : null,
-        cacheControl: urlPath.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+        cacheControl: cacheFor(urlPath),
+        etag: `"${createHash("sha1").update(body).digest("base64url")}"`,
       });
     }
   };
@@ -60,13 +70,18 @@ export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     const file = files.get(pathname === "/" ? "/index.html" : pathname);
     if (!file) return false;
+    const headers = { "Cache-Control": file.cacheControl, ETag: file.etag, Vary: "Accept-Encoding" };
+    // A proxy may have marked it as weak.
+    if (String(req.headers["if-none-match"] ?? "").includes(file.etag)) {
+      res.writeHead(304, headers).end();
+      return true;
+    }
     const gzip = file.gzipped && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
     const body = gzip ? file.gzipped! : file.body;
     res.writeHead(200, {
       "Content-Type": file.type,
       "Content-Length": body.length,
-      "Cache-Control": file.cacheControl,
-      Vary: "Accept-Encoding",
+      ...headers,
       ...(gzip && { "Content-Encoding": "gzip" }),
     });
     res.end(req.method === "HEAD" ? undefined : body);

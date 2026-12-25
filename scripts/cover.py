@@ -4,7 +4,7 @@ that the map has nothing for, as GeoJSON. Needs numpy, shapely and dwebp.
     python scripts/cover.py tiles/ area.json water-*.json
 
 Rock is where the ground is steeper than anything grows on (the elevation tiles of streets.py).
-A district has no yards to speak of, and is paved between its houses and parks. Paved are the quays along Stadsgården, from the water to Stadsgårdsleden, and the new Slussen:
+Yards are the gravel around the railway. A district has no yards to speak of, and is paved between its houses and parks. Paved are the quays along Stadsgården, from the water to Stadsgårdsleden, and the new Slussen:
 area.json is an Overpass answer with the ways there and the outline of Nya Slussen.
 """
 import json
@@ -14,6 +14,7 @@ import numpy as np
 from shapely.geometry import LineString, Polygon, box, mapping
 from shapely.ops import polygonize, unary_union
 
+import bridges
 import rebuilt
 import slussen
 import streets
@@ -33,7 +34,12 @@ NYA_SLUSSEN = 15763966
 DISTRICTS = [
     [(18.0600, 59.3212), (18.0600, 59.3262), (18.0640, 59.3284), (18.0700, 59.3296), (18.0730, 59.3290), (18.0760, 59.3272), (18.0790, 59.3240), (18.0745, 59.3203), (18.0690, 59.3203), (18.0660, 59.3222)],
     [(18.0622, 59.3292), (18.0560, 59.3338), (18.0660, 59.3372), (18.0702, 59.3335), (18.0695, 59.3298)],
+    # The central station down to the water.
+    [(18.0560, 59.3338), (18.0640, 59.3296), (18.0655, 59.3283), (18.0640, 59.3272), (18.0600, 59.3275), (18.0560, 59.3282), (18.0525, 59.3296), (18.0495, 59.3318)],
 ]
+# Around the trains' tracks there is gravel, as one yard where they lie close.
+YARDS = (17.96, 59.28, 18.13, 59.38)
+GRAVEL_M, BETWEEN_M = 4, 5
 # The rebuilt ground has walls and no rock, and at Slussen all of it is paved.
 REBUILT = [Polygon([(lon * M[0], lat * M[1]) for lon, lat in rebuilt.outline(site).exterior.coords]) for site in rebuilt.SITES]
 SLUSSEN = REBUILT[rebuilt.SITES.index(slussen)]
@@ -64,6 +70,14 @@ def rocks(height, shores, lanes):
     return rock.difference(near).difference(lines(shores).intersection(area).buffer(16)).difference(unary_union(REBUILT).buffer(6)).buffer(-1).buffer(1).simplify(1.2)
 
 
+def gravel():
+    """The ground around the trains' tracks (rail.py)."""
+    area = box(*(v * M[i % 2] for i, v in enumerate(YARDS)))
+    tracks = [LineString([p[:2] for p in bridges.spots_of(row)]) for row in bridges.rails() if row[1] < 0]
+    beds = unary_union([t.intersection(area).buffer(GRAVEL_M + BETWEEN_M, quad_segs=2) for t in tracks if t.intersects(area)])
+    return beds.buffer(-BETWEEN_M, quad_segs=2).simplify(0.7)
+
+
 def lines(shores):
     return unary_union([LineString([(x * M[0], y * M[1]) for x, y in line]) for line in shores if len(line) > 1])
 
@@ -89,8 +103,8 @@ def main(folder, area, *files):
     elements = json.load(open(area))["elements"]
     shores, _ = water.shores(files)
     lanes = [LineString(meters(e["geometry"])) for e in elements if e.get("tags", {}).get("highway") in streets.LARGE | streets.SMALL and "geometry" in e]
-    features = []
-    for kind, shape in (("rock", rocks(streets.heights_from(folder), shores, lanes)), ("paved", paved(elements, shores)), ("district", unary_union([Polygon(meters_of(ring)) for ring in DISTRICTS]))):
+    features, yards = [], gravel()
+    for kind, shape in (("rock", rocks(streets.heights_from(folder), shores, lanes).difference(yards.buffer(8))), ("yard", yards), ("paved", paved(elements, shores)), ("district", unary_union([Polygon(meters_of(ring)) for ring in DISTRICTS]))):
         for part in getattr(shape, "geoms", [shape]):
             if part.area < SMALLEST_M2:
                 continue

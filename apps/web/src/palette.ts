@@ -27,12 +27,13 @@ const PALETTES: Record<Theme, Record<ColorKey, RGB>> = {
     tram: [214, 152, 74],
     roslagsbanan: [150, 124, 200],
     ferry: [86, 168, 184],
-    bus: [168, 164, 154],
+    // Cream: nothing else on the dark map is that light.
+    bus: [242, 230, 200],
     regional: [196, 204, 104],
     roadFerry: [232, 198, 72],
     ship: [224, 228, 236],
   },
-  // SL's own line colors, like the printed network map.
+  // SL's own line colors, like the printed network map. The ferries' is deeper, to show on the water.
   light: {
     metroBlue: [0, 137, 202],
     metroRed: [215, 29, 36],
@@ -40,8 +41,9 @@ const PALETTES: Record<Theme, Record<ColorKey, RGB>> = {
     rail: [236, 97, 159],
     tram: [222, 124, 0],
     roslagsbanan: [140, 77, 160],
-    ferry: [0, 150, 180],
-    bus: [128, 130, 138],
+    ferry: [0, 100, 122],
+    // Ink: the streets they run on are gray.
+    bus: [48, 43, 38],
     regional: [122, 138, 18],
     roadFerry: [200, 152, 0],
     ship: [44, 62, 96],
@@ -49,8 +51,10 @@ const PALETTES: Record<Theme, Record<ColorKey, RGB>> = {
 };
 
 export interface ThemeSettings {
-  /** Ring around rail vehicle dots, separating them from their own line. */
+  /** Ring around dots, separating them from their own line. */
   dotRing: RGBA;
+  /** The buses', as light dots need a dark one. */
+  busRing: RGBA;
   /** Multiplies each mode's trail alpha. */
   trailAlphaScale: number;
   /** Station markers: a ring filled with the map's background, like a metro map. */
@@ -65,19 +69,21 @@ export interface ThemeSettings {
 export const THEMES: Record<Theme, ThemeSettings> = {
   dark: {
     dotRing: [240, 242, 246, 230],
+    busRing: [22, 24, 31, 230],
     trailAlphaScale: 1,
-    stationFill: [16, 18, 24, 255],
-    stationRing: [196, 202, 214, 230],
-    warning: [217, 163, 90, 255],
-    labelColor: [176, 182, 196, 255],
+    stationFill: [29, 31, 39, 255],
+    stationRing: [214, 208, 198, 230],
+    warning: [224, 170, 98, 255],
+    labelColor: [206, 201, 192, 255],
   },
   light: {
     dotRing: [255, 255, 255, 255],
+    busRing: [255, 255, 255, 255],
     trailAlphaScale: 1,
-    stationFill: [255, 255, 255, 255],
-    stationRing: [64, 68, 78, 230],
+    stationFill: [253, 251, 246, 255],
+    stationRing: [66, 58, 50, 235],
     warning: [183, 116, 28, 255],
-    labelColor: [74, 78, 88, 255],
+    labelColor: [62, 55, 47, 255],
   },
 };
 
@@ -141,8 +147,8 @@ export interface ModeStyle {
   trailWidth: number;
   trailAlpha: number;
   dotRadius: number;
-  /** Rail-type vehicles get a light ring; buses stay plain background texture. */
-  dotRing: boolean;
+  /** The ring that lifts a dot off its line, the streets or the roofs. */
+  ringWidth: number;
   /** Alpha of the static route lines under the vehicles. */
   lineAlpha: number;
   lineWidth: number;
@@ -155,10 +161,10 @@ export const MODES: Record<Mode, ModeStyle> = {
   bus: {
     label: "Buss",
     swatches: ["bus"],
-    trailWidth: 1.2,
-    trailAlpha: 40,
-    dotRadius: 2.2,
-    dotRing: false,
+    trailWidth: 1.5,
+    trailAlpha: 80,
+    dotRadius: 3,
+    ringWidth: 1,
     lineAlpha: 35,
     lineWidth: 0.8,
     // Bus routes mostly redraw the street grid, so they start hidden.
@@ -170,7 +176,7 @@ export const MODES: Record<Mode, ModeStyle> = {
     trailWidth: 2,
     trailAlpha: 110,
     dotRadius: 3.4,
-    dotRing: true,
+    ringWidth: 1.5,
     lineAlpha: 50,
     lineWidth: 1,
     // Ferry routes cross open water in long straight lines, so they start hidden.
@@ -182,7 +188,7 @@ export const MODES: Record<Mode, ModeStyle> = {
     trailWidth: 2.5,
     trailAlpha: 120,
     dotRadius: 3.4,
-    dotRing: true,
+    ringWidth: 1.5,
     lineAlpha: 150,
     lineWidth: 1.6,
     linesByDefault: true,
@@ -193,7 +199,7 @@ export const MODES: Record<Mode, ModeStyle> = {
     trailWidth: 2.5,
     trailAlpha: 120,
     dotRadius: 3.9,
-    dotRing: true,
+    ringWidth: 1.5,
     lineAlpha: 160,
     lineWidth: 1.8,
     linesByDefault: true,
@@ -204,7 +210,7 @@ export const MODES: Record<Mode, ModeStyle> = {
     trailWidth: 2.5,
     trailAlpha: 120,
     dotRadius: 3.9,
-    dotRing: true,
+    ringWidth: 1.5,
     lineAlpha: 160,
     lineWidth: 1.8,
     linesByDefault: true,

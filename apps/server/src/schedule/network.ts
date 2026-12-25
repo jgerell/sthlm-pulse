@@ -7,7 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { config } from "../config.js";
 import { readCsv } from "../gtfs/csv.js";
 import { activeServiceIds, parseGtfsTime, previousServiceDate } from "../gtfs/service.js";
-import { loadMetro } from "./metro.js";
+import { loadTracks } from "./metro.js";
 import { loadStreets, type Lay } from "./roads.js";
 import { distanceM, simplifyIndices } from "./simplify.js";
 
@@ -83,7 +83,7 @@ const MODES: Record<string, Mode> = {
 
 const SIMPLIFY_TOLERANCE_M = 4;
 // Bump when the cached network format changes, so old caches are rebuilt.
-const CACHE_VERSION = 10;
+const CACHE_VERSION = 11;
 const DAY = 86_400;
 
 export async function loadNetwork(gtfsDir: string, serviceDate: string): Promise<Network> {
@@ -191,8 +191,8 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
   const shapes: Shape[] = [];
   const shapeIndex = new Map<string, number>();
   const trips: Trip[] = [];
-  /** Every stop made along each of the metro's lines: SL's meters, and the station. */
-  const metroStops = new Map<number, Map<number, string>>();
+  /** Every stop made along each of the metro's and the commuter trains' lines: SL's meters, and the station. */
+  const trackStops = new Map<number, Map<number, string>>();
   let skipped = 0;
 
   for (const trip of pending.values()) {
@@ -210,9 +210,9 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
       shapes.push(ready);
     }
 
-    if (routes[trip.route]!.mode === "metro") {
-      const along = metroStops.get(shape) ?? new Map<number, string>();
-      metroStops.set(shape, along);
+    if (routes[trip.route]!.mode === "metro" || routes[trip.route]!.mode === "rail") {
+      const along = trackStops.get(shape) ?? new Map<number, string>();
+      trackStops.set(shape, along);
       for (const [, dist, , , stop] of stops) along.set(round(dist!, 1), stations[stationOf[stop!] ?? -1]?.name ?? "");
     }
 
@@ -245,12 +245,13 @@ async function buildNetwork(dir: string, serviceDate: string): Promise<Network> 
     }
   }
 
-  const layMetro = await loadMetro();
-  for (const [index, stops] of metroStops) {
+  const layers = { metro: await loadTracks("metro.json"), rail: await loadTracks("rail.json") };
+  for (const [index, stops] of trackStops) {
     const shape = shapes[index]!;
-    const laid = layMetro(routes[shape.route]!.name, [...stops].sort((a, b) => a[0] - b[0]).map(([dist, name]) => ({ dist, name })));
+    const { mode, name: line } = routes[shape.route]!;
+    const laid = layers[mode as keyof typeof layers](line, [...stops].sort((a, b) => a[0] - b[0]).map(([dist, name]) => ({ dist, name })));
     if (!laid) {
-      console.warn(`No track for a metro line ${routes[shape.route]!.name}: SL's own is kept (${[...stops.values()].join(", ")})`);
+      console.warn(`No track for line ${line}: SL's own is kept (${[...stops.values()].join(", ")})`);
       continue;
     }
     shape.coords = laid.coords.map((c) => round(c, 6));

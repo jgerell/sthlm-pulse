@@ -4,14 +4,16 @@ import { MapboxOverlay } from "@deck.gl/mapbox";
 import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { TripsLayer } from "@deck.gl/geo-layers";
-import { AttributionControl, Map as MapboxMap, setAccessToken, type SourceSpecification } from "mapbox-gl/esm";
-import { basemapConfig, buildCity, clearStations, clearTrack, HOUSES_LAYER, raiseHouses, setCityLight, showFlatBridges, STYLE } from "./city";
+import { AttributionControl, LngLat, Map as MapboxMap, setAccessToken, setWorkerCount, type SourceSpecification } from "mapbox-gl/esm";
+import { basemapConfig, buildCity, clearStations, clearTrack, HOUSES_LAYER, raiseHouses, setCityLight, showFlatBridges, showLandmarks, STYLE } from "./city";
 import { bridgeLayers, layOnBridges, loadBridges, onDeck, surfaceAt, trackBeds, underBridges, type PathPoint } from "./bridges";
-import { densify, GROUND_CHANNEL, GROUND_PROVIDER, GROUND_TILE_SIZE, groundLift, groundScale, hasGround, holdGround, layStreets, updateGround } from "./ground";
+import { densify, GROUND_CHANNEL, GROUND_PROVIDER, GROUND_TILE_SIZE, groundLift, groundScale, hasGround, holdGround, layStreets, updateGround, warmGround } from "./ground";
 import { loadQuays, quayLayers, underTerminal } from "./quays";
-import { loadRocks, rockLayer } from "./rocks";
+import { loadRocks, rockLayers } from "./rocks";
 import { treeLayers, TREES_FROM_ZOOM } from "./trees";
 import { isDeep, isUnderground, loadTunnels } from "./tunnels";
+import { matchingView } from "./mapView";
+import { trackLayers } from "./tracks";
 import { loadStations, openTracks, stationCut, stationLayers } from "./stations";
 import { BUS_STOPS_FROM_ZOOM, busStopLayers, setBusStops, type BusStop } from "./busStops";
 import { createTunnel, Darkness, depthAt, type Outside, type TunnelPiece } from "./underground";
@@ -55,13 +57,15 @@ import { dayMoments, REPLAY_END, REPLAY_SPEED, REPLAY_START, type Moment } from 
 import { getModel, type ModelKey } from "./models";
 import { buildFor, BUILDS, createRideCamera, DECK_M, isAlong, placeCars, shipBuild, speedAt, stretchOf, trainBuild, trainLength, type Build, type PlacedCar } from "./ride";
 import { buildIndex, setupSearch, type SearchHit } from "./search";
+import { preload, startPreloading } from "./preload";
+import { createQuality, limitPixels } from "./quality";
 import { createFilm, type Subject } from "./film";
 import { ferryAt, actualTime, createBoarding, timetableTime } from "./boarding";
 import { ferryCardHtml, type FerryTrip } from "./ferries";
 import { advanceTracks, liveCardHtml, liveTime, tracks, updateTracks, type LiveTrack } from "./live";
 import { PICTOGRAMS, REGIONAL_PICTOGRAM, ROAD_FERRY_PICTOGRAM, SHIP_PICTOGRAM } from "./pictograms";
 import { STATION_ICON as STATION_BADGE, stationCardHtml, upcomingTrips, type Realtime } from "./stationCard";
-import { applyDelay, buildAnimatedTrip, layShape, onGround, positionAt, shapePath, type AnimatedTrip, type Travel } from "./trips";
+import { applyDelay, buildAnimatedTrip, layShape, onGround, partOf, positionAt, shapePath, thin, type AnimatedTrip, type Travel } from "./trips";
 
 const CHUNK_S = 3600;
 const MIN_LOOKAHEAD_S = 20 * 60;
@@ -108,6 +112,8 @@ const BOTH_SIDES = { cullMode: "none" } as const;
 
 interface Line {
   path: PathPoint[];
+  /** The same from far off, where its small bends are less than a pixel. */
+  farPath: PathPoint[];
   colorKey: ColorKey;
   mode: Mode;
 }
@@ -133,6 +139,8 @@ interface StationDot {
 const STATION_ZOOM = 13;
 const BUS_STOP_ZOOM = 14;
 const LABEL_ZOOM = 13;
+/** From here on the lines have all their bends. */
+const NEAR_LINES_ZOOM = 13;
 const BUS_LABEL_ZOOM = 16;
 
 const state = {
@@ -172,8 +180,6 @@ const state = {
   canceled: new Set<number>(),
   /** Vehicles running late are ringed on the map (from "I tid just nu"). */
   showLate: false,
-  /** Bumped when delays shift trips, so deck.gl re-reads their timestamps. */
-  delayVersion: 0,
   /** Latest delays response, for the realtime figures in "Idag i siffror". */
   realtime: null as Delays | null,
   /** Active disruptions, acute first. */
@@ -328,8 +334,12 @@ function raiseGround(map: MapboxMap): void {
   updateGround(map, state.showGround);
   const scale = groundScale();
   groundWanted ||= performance.now();
-  raiseHouses(map, state.showGround && (hasGround() || performance.now() - groundWanted < GROUND_WAIT_MS), scale);
-  showFlatBridges(map, !(state.showGround && hasGround()));
+  const raised = state.showGround && (hasGround() || performance.now() - groundWanted < GROUND_WAIT_MS);
+  raiseHouses(map, raised, scale);
+  showLandmarks(map);
+  // Takes most of a second, and Mapbox loads its tiles again: as soon as the map is shown, while
+  // it's still far out, and not once the ground is there.
+  if (revealed) showFlatBridges(map, !raised);
   if (scale === before) return;
   // Null rather than undefined, or Mapbox's own hills come back.
   if (scale === 0) return void map.setTerrain(null);
@@ -530,11 +540,15 @@ function trailLength(): number {
 
 // --- Data ------------------------------------------------------------------
 
-function useNetwork(network: Network): void {
+/** The ground can be worked out before there is a map to raise. */
+function useShapes(network: Network): void {
   for (const shape of network.shapes) layShape(shape, network.routes[shape.route]!.mode);
   // The ground is level under everything that runs on it.
   const onLand = network.shapes.filter((s) => network.routes[s.route]!.mode !== "ferry");
   layStreets(onLand.flatMap(onGround), trackBeds(), stationCut(), Float32Array.from([...underBridges(), ...underTerminal()]));
+}
+
+function useNetwork(network: Network): void {
   state.network = network;
   state.lines = buildLines(network);
   stationDots = network.stations.map((s, id) => ({
@@ -559,6 +573,7 @@ async function switchNetwork(): Promise<void> {
   const old = state.network!;
   const network = await fetchNetwork();
   const dayShift = (dayNumber(network.serviceDate) - dayNumber(old.serviceDate)) * 86_400;
+  useShapes(network);
   useNetwork(network);
   state.trips.clear();
   state.delays.clear();
@@ -652,7 +667,6 @@ async function refreshDelays(): Promise<void> {
     renderStats();
     for (const trip of state.trips.values()) applyDelay(trip, state.delays.get(trip.id) ?? 0);
     boardFerries();
-    state.delayVersion++;
     refreshVisibleTrips();
   } catch (err) {
     console.error(err);
@@ -762,11 +776,30 @@ function refreshVisibleTrips(): void {
     .sort((a, b) => MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode));
 }
 
+type Trail = Pick<AnimatedTrip, "path" | "timestamps" | "colorKey" | "mode">;
+const trailCache = { of: null as AnimatedTrip[] | null, from: 0, to: 0, trails: [] as Trail[] };
+
+/** What the vehicles have just driven and are about to, cut out anew before they get to its end. */
+function trails(): Trail[] {
+  const from = state.simTime - trailLength();
+  if (trailCache.of !== state.visibleTrips || from < trailCache.from || state.simTime > trailCache.to) {
+    // At least a couple of real seconds ahead.
+    const to = state.simTime + Math.max(60, state.speed * 2);
+    trailCache.trails = state.visibleTrips.flatMap((trip) => {
+      const part = partOf(trip, from, to);
+      return part ? [{ ...part, colorKey: trip.colorKey, mode: trip.mode }] : [];
+    });
+    Object.assign(trailCache, { of: state.visibleTrips, from, to });
+  }
+  return trailCache.trails;
+}
+
 function buildLines(network: Network): Line[] {
   return network.shapes
     .map((shape) => {
       const route = network.routes[shape.route]!;
-      return { path: shapePath(shape), colorKey: colorKey(route), mode: route.mode };
+      const path = thin(shapePath(shape), 0.3, 40);
+      return { path, farPath: thin(path, 5, 150), colorKey: colorKey(route), mode: route.mode };
     })
     .sort((a, b) => MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode));
 }
@@ -882,7 +915,7 @@ function zoomScales(zoom: number): { line: number; dot: number } {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   return {
     line: clamp(2 ** ((zoom - 12) * 0.6), 0.35, 1.8),
-    dot: clamp(2 ** ((zoom - 12) * 0.55), 0.45, 3),
+    dot: clamp(2 ** ((zoom - 12) * 0.55), 0.65, 3),
   };
 }
 
@@ -940,7 +973,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
   const boundDots = bound ? dots.filter((d) => bound.has(d.id)) : [];
   const metro = ride?.below ? null : metroStations(zoom);
   return [
-    rockLayer(state.light, zoom >= ROCKS_FROM_ZOOM, HOUSES_LAYER),
+    ...rockLayers(state.light, zoom >= ROCKS_FROM_ZOOM, HOUSES_LAYER),
     ...treeLayers(map!, state.light, zoom >= TREES_FROM_ZOOM && !ride?.below, HOUSES_LAYER),
     ...quayLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
     ...bridgeLayers(state.light, zoom >= BRIDGES_FROM_ZOOM, HOUSES_LAYER),
@@ -963,11 +996,13 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       parameters: NO_DEPTH,
       updateTriggers: { getColor: theme },
     }),
-    new PathLayer<Line>({
-      id: "lines",
+    // Both are kept, as loading one takes longer than a picture.
+    ...(["farPath", "path"] as const).map((which) => new PathLayer<Line>({
+      id: which === "path" ? "lines" : "lines-far",
       ...ground,
       data: lines,
-      getPath: (d) => d.path,
+      visible: (which === "path") === (zoom >= NEAR_LINES_ZOOM),
+      getPath: (d) => d[which],
       getColor: (d) => [...color(theme, d.colorKey), MODES[d.mode].lineAlpha],
       getWidth: (d) => MODES[d.mode].lineWidth,
       widthUnits: "pixels",
@@ -977,7 +1012,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       capRounded: true,
       parameters: NO_DEPTH,
       updateTriggers: { getColor: [theme, lines.length] },
-    }),
+    })),
     // The clicked vehicle's whole route, so you can see where it's heading.
     new PathLayer<AnimatedTrip>({
       id: "selected-route",
@@ -994,10 +1029,10 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       parameters: NO_DEPTH,
       updateTriggers: { getColor: theme, getPath: selected?.path },
     }),
-    new TripsLayer<AnimatedTrip>({
+    new TripsLayer<Trail>({
       id: "trails",
       ...ground,
-      data: state.visibleTrips,
+      data: trails(),
       getPath: (d) => d.path,
       getTimestamps: (d) => d.timestamps,
       getColor: (d) => [
@@ -1014,7 +1049,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       trailLength: trailLength(),
       currentTime: state.simTime,
       parameters: NO_DEPTH,
-      updateTriggers: { getColor: theme, getTimestamps: state.delayVersion },
+      updateTriggers: { getColor: theme },
     }),
     new ScatterplotLayer<StationDot>({
       id: "stations",
@@ -1091,6 +1126,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<FerryTrip>({
       id: "ferry-dots",
       ...under,
+      billboard: true,
       data: ferries,
       getPosition: (d) => positionAt(d, state.simTime) ?? [0, 0],
       getFillColor: color(theme, "roadFerry"),
@@ -1115,10 +1151,11 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
       getRadius: (d) => MODES[d.mode].dotRadius * dotSize(d),
       radiusUnits: "pixels",
       radiusScale: scale.dot,
-      // A light ring lifts rail vehicles off their own line; buses stay plain.
+      // Round however much the map is tilted, unlike the stations, which lie flat.
+      billboard: true,
       stroked: true,
-      getLineColor: settings.dotRing,
-      getLineWidth: (d) => (MODES[d.mode].dotRing ? 1.5 : 0) * dotSize(d),
+      getLineColor: (d) => (d.mode === "bus" ? settings.busRing : settings.dotRing),
+      getLineWidth: (d) => MODES[d.mode].ringWidth * dotSize(d),
       lineWidthUnits: "pixels",
       lineWidthScale: Math.min(1, scale.dot),
       pickable: true,
@@ -1151,6 +1188,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<LiveTrack>({
       id: "live-dots",
       ...under,
+      billboard: true,
       data: live,
       getPosition: (d) => (d.vehicle.kind === "train" ? onDeck(d.position, "regional") : d.position) as [number, number],
       getFillColor: (d) => color(theme, LIVE_STYLE[d.vehicle.kind].colorKey),
@@ -1194,6 +1232,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<Dot>({
       id: "late-rings",
       ...under,
+      billboard: true,
       data: state.showLate ? dots.filter((d) => (state.delays.get(d.id) ?? 0) > LATE_S) : [],
       getPosition: (d) => d.position,
       getRadius: (d) => MODES[d.mode].dotRadius * 2,
@@ -1211,6 +1250,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<{ position: PathPoint; mode: Mode }>({
       id: "selected-ring",
       ...under,
+      billboard: true,
       data: ringPosition ? [{ position: ringPosition, mode: selected?.mode ?? "rail" }] : [],
       getPosition: (d) => onDeck(d.position, selected ? d.mode : "regional") as [number, number],
       getRadius: (d) => MODES[d.mode].dotRadius * 2,
@@ -1241,6 +1281,7 @@ function buildLayers(dots: Dot[], ferries: FerryTrip[], zoom: number) {
     new ScatterplotLayer<Dot>({
       id: "station-bound",
       ...under,
+      billboard: true,
       data: boundDots,
       getPosition: (d) => d.position,
       getRadius: (d) => MODES[d.mode].dotRadius * 2,
@@ -1496,6 +1537,18 @@ function buildMapOptions(): void {
 }
 
 /** One row per mode, with toggles for its vehicles and its route lines. */
+/** One of each kind. */
+const KINDS: Record<Mode | OtherRow["kind"], string> = {
+  bus: "en buss",
+  metro: "ett tunnelbanetåg",
+  tram: "en spårvagn",
+  rail: "ett pendeltåg",
+  ferry: "en båt",
+  regional: "ett tåg",
+  roadFerry: "en vägfärja",
+  ship: "ett fartyg",
+};
+
 function buildModeList(): void {
   for (const mode of [...MODE_ORDER].reverse()) {
     const { label } = MODES[mode];
@@ -1503,14 +1556,17 @@ function buildModeList(): void {
     li.className = "mode";
     // The mode's pictogram over a stripe of its line colors.
     li.innerHTML = `
-      <span class="mode__tile">${PICTOGRAMS[mode]}<span class="mode__swatches"></span></span>
-      <span class="mode__text">
-        <span class="mode__label">${label}</span>
-        <span class="mode__count"><b>0</b> i trafik</span>
-      </span>
+      <button type="button" class="mode__open" title="Visa ${KINDS[mode]}">
+        <span class="mode__tile">${PICTOGRAMS[mode]}<span class="mode__swatches"></span></span>
+        <span class="mode__text">
+          <span class="mode__label">${label}</span>
+          <span class="mode__count"><b>0</b> i trafik</span>
+        </span>
+      </button>
       <button type="button" class="chip" title="Fordon" aria-label="Visa fordon: ${label}">${VEHICLE_ICON}</button>
       <button type="button" class="chip" title="Linjer" aria-label="Visa linjer: ${label}">${LINE_ICON}</button>`;
-    const [vehicles, lines] = li.querySelectorAll("button");
+    const [vehicles, lines] = li.querySelectorAll<HTMLButtonElement>(".chip");
+    li.querySelector(".mode__open")!.addEventListener("click", () => void openKind(mode));
 
     const render = () => {
       vehicles!.setAttribute("aria-pressed", String(state.enabled.has(mode)));
@@ -1539,6 +1595,7 @@ function buildModeList(): void {
 
 /** A row under "Övrig trafik", with toggles for its vehicles and its route lines. */
 interface OtherRow {
+  kind: "regional" | "roadFerry" | "ship";
   label: string;
   pictogram: string;
   colorKey: ColorKey;
@@ -1553,6 +1610,7 @@ interface OtherRow {
 
 const OTHER_ROWS: OtherRow[] = [
   {
+    kind: "regional",
     label: "Regional- & fjärrtåg",
     pictogram: REGIONAL_PICTOGRAM,
     colorKey: "regional",
@@ -1571,6 +1629,7 @@ const OTHER_ROWS: OtherRow[] = [
     },
   },
   {
+    kind: "roadFerry",
     label: "Vägfärjor",
     pictogram: ROAD_FERRY_PICTOGRAM,
     colorKey: "roadFerry",
@@ -1587,6 +1646,7 @@ const OTHER_ROWS: OtherRow[] = [
     },
   },
   {
+    kind: "ship",
     label: "Fartyg",
     pictogram: SHIP_PICTOGRAM,
     colorKey: "ship",
@@ -1604,14 +1664,17 @@ function buildOtherRow(spec: OtherRow): HTMLElement {
   const li = document.createElement("li");
   li.className = "mode";
   li.innerHTML = `
-    <span class="mode__tile">${spec.pictogram}<span class="mode__swatches"><i></i></span></span>
-    <span class="mode__text">
-      <span class="mode__label">${escapeHtml(spec.label)}</span>
-      <span class="mode__count"></span>
-    </span>
+    <button type="button" class="mode__open" title="Visa ${KINDS[spec.kind]}">
+      <span class="mode__tile">${spec.pictogram}<span class="mode__swatches"><i></i></span></span>
+      <span class="mode__text">
+        <span class="mode__label">${escapeHtml(spec.label)}</span>
+        <span class="mode__count"></span>
+      </span>
+    </button>
     <button type="button" class="chip" title="Fordon" aria-label="Visa fordon: ${escapeHtml(spec.label)}">${VEHICLE_ICON}</button>
     ${spec.lines ? `<button type="button" class="chip" title="Linjer" aria-label="Visa linjer: ${escapeHtml(spec.label)}">${LINE_ICON}</button>` : ""}`;
-  const [vehicles, lines] = li.querySelectorAll("button");
+  const [vehicles, lines] = li.querySelectorAll<HTMLButtonElement>(".chip");
+  li.querySelector(".mode__open")!.addEventListener("click", () => void openKind(spec.kind));
   const render = () => {
     vehicles!.setAttribute("aria-pressed", String(spec.get()));
     if (spec.lines) lines!.setAttribute("aria-pressed", String(spec.lines.get()));
@@ -1769,6 +1832,12 @@ function setupControls(getMap: () => MapboxMap | null): void {
   els.vehicle.addEventListener("click", (e) => {
     const target = e.target as Element;
     if (target.closest(".vehicle__close")) return void selectTrip(null);
+    const arrow = target.closest<HTMLElement>("[data-step]");
+    if (arrow) {
+      step(Number(arrow.dataset.step) as 1 | -1);
+      // Opening the card moved it to the title.
+      return arrow.focus({ preventScroll: true });
+    }
     if (target.closest(".card-error__retry")) return void loadSelected();
     if (target.closest(".card-alerts__toggle")) {
       state.alertsOpen = !state.alertsOpen;
@@ -1965,6 +2034,7 @@ function updatePanel(counts: Map<Mode, number>, ferries: number): void {
 
 /** Zoom used when starting to follow, unless the user is already closer. */
 const FOLLOW_ZOOM = 14;
+const FAR_M = 4000;
 
 function startFollowing(): void {
   const position = selectedPosition();
@@ -1972,7 +2042,13 @@ function startFollowing(): void {
   state.following = true;
   // Zoom around the vehicle, not the mouse, so it stays centered.
   map.scrollZoom.enable({ around: "center" });
-  map.easeTo({ center: onMap(position), zoom: Math.max(map.getZoom(), FOLLOW_ZOOM), duration: 800 });
+  const center = LngLat.convert(onMap(position));
+  const zoom = Math.max(map.getZoom(), FOLLOW_ZOOM);
+  // One may be passed by at once when going from one to the next.
+  if (!touring) preload(center);
+  // A long way is flown higher up: sliding along the ground would fetch all the tiles on the way.
+  if (map.getCenter().distanceTo(center) > FAR_M) map.flyTo({ center, zoom, duration: 1600 });
+  else map.easeTo({ center, zoom, duration: 800 });
   updateVehicleCard();
 }
 
@@ -2206,18 +2282,20 @@ function tunnelLayers() {
   }));
 }
 
-/** The metro's stations in view, or around the ridden vehicle. */
+/** The metro's tracks and stations in view, or around the ridden vehicle. */
 function metroStations(zoom: number) {
   if (!map) return null;
   const { here, reach } = around(zoom);
-  return stationLayers({
+  const view = {
     light: state.light,
     zoom,
     center: here,
     reach,
     ride: ride !== null,
     place: ride ? { slot: "middle", beforeId: HOUSES_LAYER } : { slot: "middle" },
-  });
+  };
+  const { under, over } = stationLayers(view);
+  return { under: [...trackLayers(view), ...under], over };
 }
 
 /** The bus stops' poles in view, or around the ridden vehicle. */
@@ -2235,13 +2313,24 @@ function busStopPoles(zoom: number) {
   });
 }
 
+const RADIANS = Math.PI / 180;
+/** Half of what the map's camera takes in from top to bottom. */
+const HALF_VIEW = (36.87 / 2) * RADIANS;
+const FARTHEST_M = 5000;
+
 /** What's in the middle: the map's center or the ridden vehicle, and how many meters around it can be seen. */
 function around(zoom: number): { here: [number, number]; reach: number } {
   const travel = ride?.travel();
   const at = travel && positionAt(travel, ride!.time());
   const { lng, lat } = map!.getCenter();
   const { clientWidth: width, clientHeight: height } = map!.getContainer();
-  return { here: at ? [at[0], at[1]] : [lng, lat], reach: ride ? 1500 : (Math.hypot(width, height) * 1.1 * 39_960) / 2 ** zoom };
+  // A tilted map shows more the further up in the picture: the top corners are the farthest.
+  const pitch = map!.getPitch() * RADIANS;
+  const top = Math.min(pitch + HALF_VIEW, 84 * RADIANS);
+  const ahead = (height / 2 / Math.tan(HALF_VIEW)) * (Math.cos(pitch) * Math.tan(top) - Math.sin(pitch));
+  const aside = ((width / 2) * Math.cos(pitch)) / Math.cos(top);
+  const seen = Math.min(FARTHEST_M, (Math.hypot(ahead, aside) * 1.1 * 39_960) / 2 ** zoom);
+  return { here: at ? [at[0], at[1]] : [lng, lat], reach: ride ? 1500 : seen };
 }
 
 const PORTAL: Record<Light, [number, number, number]> = { dawn: [214, 204, 206], day: [255, 255, 255], dusk: [144, 134, 152], night: [110, 114, 130] };
@@ -2313,6 +2402,7 @@ function startRide(): void {
   const ferry = selectedFerry();
   const build = trip ? tripBuild(trip) : track ? trackBuild(track) : BUILDS.roadFerry;
   const { lng, lat } = map.getCenter();
+  preload(LngLat.convert(onMap(position)));
   stopFollowing();
   hideLate();
   setNote(null);
@@ -2524,6 +2614,7 @@ function setupRideLook(): void {
 
 /** Clears whatever is selected, ready for something else (or nothing). */
 function deselect(): void {
+  if (!touring) tour = null;
   state.selected = null;
   state.station = null;
   state.liveSelected = null;
@@ -2532,6 +2623,127 @@ function deselect(): void {
   state.alertsOpen = false;
   setHash("hallplats", null);
   stopFollowing();
+}
+
+// --- One vehicle after another ---------------------------------------------
+
+/** A kind of vehicle as the menu has them, in the singular. */
+type Kind = Mode | OtherRow["kind"];
+interface Out {
+  id: string;
+  position: PathPoint;
+}
+
+/** The vehicles of a kind that are out now, shown or not. */
+function vehiclesOut(kind: Kind): Out[] {
+  if (kind === "regional" || kind === "ship") {
+    if (!state.live) return [];
+    return [...tracks.values()].filter((t) => (t.vehicle.kind === "ship") === (kind === "ship")).map((t) => ({ id: t.vehicle.id, position: t.position }));
+  }
+  const trips = kind === "roadFerry"
+    ? state.ferries
+    : [...state.trips.values()].filter((t) => t.mode === kind && !state.canceled.has(t.id));
+  return trips.flatMap((trip) => {
+    const position = positionAt(trip, state.simTime);
+    return position ? [{ id: String(trip.id), position }] : [];
+  });
+}
+
+function selectedOut(): { kind: Kind; id: string } | null {
+  if (state.selected) {
+    const trip = state.trips.get(state.selected.id);
+    return trip ? { kind: trip.mode, id: String(trip.id) } : null;
+  }
+  if (state.liveSelected) return { kind: state.liveSelected.startsWith("ship:") ? "ship" : "regional", id: state.liveSelected };
+  return state.ferrySelected === null ? null : { kind: "roadFerry", id: String(state.ferrySelected) };
+}
+
+function takeNearest(list: Out[], [lon, lat]: PathPoint | [number, number]): Out | undefined {
+  const away = ({ position }: Out) => Math.hypot((position[0] - lon) * 0.51, position[1] - lat);
+  let best = 0;
+  for (let i = 1; i < list.length; i++) if (away(list[i]!) < away(list[best]!)) best = i;
+  return list.splice(best, 1)[0];
+}
+
+/** The order the card's arrows go in: from the vehicle picked to the nearest, on to the nearest left, and so on. */
+let tour: { kind: Kind; ids: string[] } | null = null;
+let touring = false;
+
+function tourFrom({ kind, id }: { kind: Kind; id: string }): string[] {
+  const out = vehiclesOut(kind);
+  if (tour?.kind !== kind || !tour.ids.includes(id)) {
+    const ids = [id];
+    let at = out.find((v) => v.id === id)?.position;
+    const left = out.filter((v) => v.id !== id);
+    while (at && left.length) {
+      const next = takeNearest(left, at)!;
+      ids.push(next.id);
+      at = next.position;
+    }
+    tour = { kind, ids };
+  }
+  // Some have arrived since, and others have set off.
+  const now = new Set(out.map((v) => v.id));
+  tour.ids = tour.ids.filter((other) => other === id || now.delete(other));
+  now.delete(id);
+  tour.ids.push(...now);
+  return tour.ids;
+}
+
+/** Selects a vehicle and follows it, switching its kind on if it was off. */
+function openOut(kind: Kind, id: string): void {
+  if (kind === "regional" || kind === "ship" || kind === "roadFerry") {
+    const row = OTHER_ROWS.find((r) => r.kind === kind)!;
+    if (!row.get()) row.row?.querySelector<HTMLElement>(".chip")?.click();
+    if (kind === "roadFerry") selectFerry(Number(id));
+    else selectLive(id);
+    startFollowing();
+  } else {
+    openVehicle(Number(id));
+  }
+}
+
+/** The one before or after the vehicle on the card. */
+function step(by: 1 | -1): void {
+  const from = selectedOut();
+  if (!from) return;
+  const ids = tourFrom(from);
+  const next = ids[(ids.indexOf(from.id) + by + ids.length) % ids.length]!;
+  if (next === from.id) return;
+  touring = true;
+  openOut(from.kind, next);
+  touring = false;
+}
+
+/** What a click on a kind in the menu does: goes to the nearest one, and with one open to the next. */
+async function openKind(kind: Kind): Promise<void> {
+  if (!map) return;
+  if (smallScreen.matches) setSidebarOpen(false);
+  if (selectedOut()?.kind === kind) return step(1);
+  if (kind === "regional" || kind === "ship") {
+    if (!state.live) return setNote("De här syns bara live.", { ms: 5000 });
+    const row = OTHER_ROWS.find((r) => r.kind === kind)!;
+    if (!row.get()) row.row?.querySelector<HTMLElement>(".chip")?.click();
+    if (!vehiclesOut(kind).length) await refreshLive();
+  }
+  const nearest = takeNearest(vehiclesOut(kind), map.getCenter().toArray() as [number, number]);
+  if (nearest) openOut(kind, nearest.id);
+  else setNote("Ingen sådan är ute just nu.", { ms: 5000 });
+}
+
+/** The card's top row, with the arrows; always in the same place, so you can keep clicking. */
+function stepperHtml(): string {
+  const from = selectedOut();
+  if (!from) return "";
+  const ids = tourFrom(from);
+  const name = KINDS[from.kind].replace(/^\S+ /, "");
+  const arrow = (by: -1 | 1, label: string, path: string) =>
+    `<button class="icon-button stepper__step" type="button" data-step="${by}" aria-label="${label}" title="${label}"${ids.length < 2 ? " disabled" : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}" /></svg></button>`;
+  return `<div class="stepper" role="group" aria-label="Bläddra">
+      ${arrow(-1, "Förra", "M15 5l-7 7 7 7")}
+      <span>${name[0]!.toUpperCase()}${name.slice(1)} <b role="status">${ids.indexOf(from.id) + 1}</b> av ${ids.length.toLocaleString("sv-SE")}</span>
+      ${arrow(1, "Nästa", "M9 5l7 7-7 7")}
+    </div>`;
 }
 
 /** What had focus before the card opened, to return to when it closes. */
@@ -2571,6 +2783,7 @@ function openHit(hit: SearchHit): void {
 function openStation(id: number): void {
   const station = stationDots[id];
   if (!station || !map) return;
+  preload(LngLat.convert(station.position));
   map.flyTo({ center: station.position, zoom: Math.max(map.getZoom(), STATION_VIEW_ZOOM), duration: 1400 });
   void selectStation(id);
 }
@@ -2594,7 +2807,7 @@ function openLine(routes: Set<number>, label: string): void {
 function openVehicle(id: number): void {
   const trip = state.trips.get(id);
   if (!trip) return;
-  if (!state.enabled.has(trip.mode)) modeRows.get(trip.mode)?.querySelector("button")?.click();
+  if (!state.enabled.has(trip.mode)) modeRows.get(trip.mode)?.querySelector<HTMLElement>(".chip")?.click();
   void selectTrip(id);
   startFollowing();
 }
@@ -2772,7 +2985,7 @@ function updateVehicleCard(): void {
     const track = found && liveKindShown(found.vehicle.kind) ? found : undefined;
     if (track) {
       const badge = badgeStyle(color(state.theme, LIVE_STYLE[track.vehicle.kind].colorKey));
-      showCard(liveCardHtml(track.vehicle, badge, state.following));
+      showCard(stepperHtml() + liveCardHtml(track.vehicle, badge, state.following));
       return;
     }
     // Gone from the feed, or live mode left.
@@ -2782,7 +2995,7 @@ function updateVehicleCard(): void {
   if (state.ferrySelected !== null) {
     const trip = selectedFerry();
     if (trip && state.showFerries && trip.start <= state.simTime && state.simTime <= trip.end + 60) {
-      showCard(ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), state.following, state.simTime));
+      showCard(stepperHtml() + ferryCardHtml(trip, badgeStyle(color(state.theme, "roadFerry")), state.following, state.simTime));
       return;
     }
     // The crossing is over.
@@ -2856,7 +3069,7 @@ function updateVehicleCard(): void {
       </footer>`;
   }
 
-  showCard(html);
+  showCard(stepperHtml() + html);
 }
 
 // While the server builds a new day's network (a minute or so after a fresh
@@ -2875,8 +3088,13 @@ async function fetchNetworkPatiently(): Promise<Network> {
   }
 }
 
+let revealed = false;
+
 function hideLoading(): void {
   els.loading.classList.add("is-hidden");
+  // Not before, or it would hold up the start.
+  if (!revealed && map) startPreloading(map);
+  revealed = true;
 }
 
 // --- Film mode -------------------------------------------------------------
@@ -3021,6 +3239,16 @@ function stopFilm(): void {
   els.filmOpen.focus({ preventScroll: true });
 }
 
+/** Milliseconds between pictures while nothing on the map moves enough to need every one. */
+function restBetween(map: MapboxMap): number {
+  if (map.isMoving() || ride || film?.running || state.following || state.scrubbing) return 0;
+  // The ground rises, or the models grow out of their dots.
+  if ((groundScale() !== 0 && groundScale() !== 1) || (modelSize !== 0 && modelSize !== 1)) return 0;
+  if (state.paused && !state.live) return 95;
+  // From this far a vehicle takes several pictures to move a pixel.
+  return state.speed <= 1 && map.getZoom() < 14 ? 30 : 0;
+}
+
 // --- Main loop -------------------------------------------------------------
 
 async function main(): Promise<void> {
@@ -3029,6 +3257,9 @@ async function main(): Promise<void> {
   setupControls(() => map);
   applyTheme(null);
 
+  limitPixels();
+  // Half as many otherwise, whatever the computer has.
+  if (navigator.hardwareConcurrency >= 8 && !window.matchMedia("(pointer: coarse)").matches) setWorkerCount(4);
   setAccessToken(import.meta.env.VITE_MAPBOX_TOKEN);
   map = new MapboxMap({
     container: "map",
@@ -3045,11 +3276,16 @@ async function main(): Promise<void> {
   });
   map.addControl(new AttributionControl({ compact: true }));
   const loadedMap = map;
+  if (state.showGround) warmGround(loadedMap.getCenter());
   const sharedView = hashValue("karta") !== null;
   padMap(false);
 
   const [network] = await Promise.all([
-    fetchNetworkPatiently(),
+    fetchNetworkPatiently().then((fetched) => {
+      useShapes(fetched);
+      if (state.showGround) updateGround(loadedMap, true);
+      return fetched;
+    }),
     new Promise<void>((resolve) => loadedMap.once("load", () => resolve())),
   ]);
   // Not the style's globe, whose curve our layers would follow differently from the map.
@@ -3098,6 +3334,8 @@ async function main(): Promise<void> {
 
   const overlay = new MapboxOverlay({
     interleaved: true,
+    // Its types only know the view it would make itself.
+    views: matchingView(loadedMap) as never,
     layers: [],
     pickingRadius: 8,
     // Clicking a dot or station opens its card; clicking anywhere else closes it.
@@ -3123,6 +3361,11 @@ async function main(): Promise<void> {
     },
   });
   loadedMap.addControl(overlay);
+  // Mapbox works out how high up the camera is only when the zoom changes. In a window of another
+  // size deck.gl would place it wrong, and all that is in 3D would be under the ground.
+  loadedMap.on("resize", () => {
+    if (!loadedMap.isMoving()) loadedMap.jumpTo({ zoom: loadedMap.getZoom() + 1e-6 });
+  });
   // Dragging the map means the user wants to look elsewhere.
   loadedMap.on("dragstart", stopFollowing);
   const updateReset = () => {
@@ -3141,8 +3384,12 @@ async function main(): Promise<void> {
   let lastFrame = performance.now();
   let lastPanelUpdate = 0;
   let lastEviction = 0;
+  const watchQuality = createQuality(loadedMap);
 
   const frame = (now: number) => {
+    requestAnimationFrame(frame);
+    watchQuality(now);
+    if (now - lastFrame < restBetween(loadedMap)) return;
     const dt = Math.min((now - lastFrame) / 1000, 0.25);
     lastFrame = now;
     state.simTime = state.live
@@ -3192,7 +3439,6 @@ async function main(): Promise<void> {
       if (filmCaption) morph(els.filmCaption, filmCaption());
       lastPanelUpdate = now;
     }
-    requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 

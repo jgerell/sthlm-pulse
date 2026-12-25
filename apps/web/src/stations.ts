@@ -83,6 +83,13 @@ export function openTracks(): [number, number][][] {
   });
 }
 
+/** All the tracks drawn here, also those of the crossing at Gamla stan. */
+export function stationLanes(): [number, number][][] {
+  if (!crossing) return [];
+  const points = decode(crossing.track);
+  return [...openTracks(), ...crossing.lanes.map((lane) => lane.map((right, i) => aside(points, i, right / 10)))];
+}
+
 const offsetsAt = (lanes: number[][], row: number): number[] =>
   lanes.flatMap(([from, ...offsets]) => (offsets[row - from!] === undefined ? [] : [offsets[row - from!]! / 10]));
 
@@ -164,9 +171,9 @@ export function block(faces: Faces, place: Place, [s0, s1]: [number, number], [r
   faces.quad([p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)], color, lit);
 }
 
-const BALLAST: RGB = [0.5, 0.47, 0.44];
-const SLEEPER: RGB = [0.36, 0.33, 0.3];
-const STEEL: RGB = [0.72, 0.73, 0.76];
+export const BALLAST: RGB = [0.5, 0.47, 0.44];
+export const SLEEPER: RGB = [0.36, 0.33, 0.3];
+export const STEEL: RGB = [0.72, 0.73, 0.76];
 const PAVING: RGB = [0.68, 0.67, 0.65];
 const EDGE: RGB = [0.93, 0.92, 0.88];
 const CONCRETE: RGB = [0.7, 0.69, 0.66];
@@ -191,7 +198,7 @@ const PAINT: Record<string, RGB> = {
 const USUAL_PAINT: RGB[] = [[0.5, 0.17, 0.16], [0.24, 0.4, 0.33], [0.32, 0.36, 0.4], [0.78, 0.78, 0.75]];
 const paintOf = (name: string): RGB => PAINT[name] ?? USUAL_PAINT[[...name].reduce((sum, c) => sum + c.charCodeAt(0), 0) % USUAL_PAINT.length]!;
 
-const SLEEPER_EVERY_M = 1.25;
+export const SLEEPER_EVERY_M = 1.25;
 const SIGN_EVERY_M = 30;
 const LAMP_EVERY_M = 20;
 /** Roofs are at least this many rows long. */
@@ -634,9 +641,9 @@ export function signPicture(name: string): HTMLCanvasElement {
 // --- Layers ----------------------------------------------------------------------
 
 /** Colors as they are: the light is in them already. */
-const EVEN_LIGHT = { ambient: 1, diffuse: 0, shininess: 1, specularColor: [0, 0, 0] as [number, number, number] };
+export const EVEN_LIGHT = { ambient: 1, diffuse: 0, shininess: 1, specularColor: [0, 0, 0] as [number, number, number] };
 
-const STATIONS_FROM_ZOOM = 14.6;
+export const STATIONS_FROM_ZOOM = 14.6;
 const CROSSING_FROM_ZOOM = 13;
 const built = new Map<string, { key: string; station: Built }>();
 function stationOf(name: string, build: () => Built): Built {
@@ -649,7 +656,7 @@ function stationOf(name: string, build: () => Built): Built {
 }
 
 const DAY: [number, number, number] = [255, 255, 255];
-const PAINTED: Record<Light, [number, number, number]> = { dawn: [206, 196, 198], day: DAY, dusk: [140, 130, 146], night: [104, 108, 124] };
+export const PAINTED: Record<Light, [number, number, number]> = { dawn: [206, 196, 198], day: DAY, dusk: [140, 130, 146], night: [104, 108, 124] };
 
 export interface View {
   light: Light;

@@ -8,6 +8,7 @@ import "mapbox-gl/dist/esm/hd.shared.js";
 import { GROUND_CHANNEL } from "./ground";
 import housesProvider from "./houses.provider.ts?worker&url";
 import { footprints } from "./bridges";
+import { thin } from "./trips";
 import STYLES from "./data/house-styles.json";
 import OWN from "./data/own-houses.json";
 import type { Light } from "./daylight";
@@ -18,6 +19,8 @@ type Colors = Record<string, string>;
 export const STYLE = "mapbox://styles/mapbox/standard";
 /** Below it is what lies on the ground, above it what's always seen. */
 export const HOUSES_LAYER = "houses";
+/** All houses show from here, ours and the landmarks. */
+export const HOUSES_FROM_ZOOM = 14;
 const LANDMARKS_LAYER = "landmarks";
 const CLEARED_LAYER = "cleared";
 const OWN_LAYER = "own-houses";
@@ -63,6 +66,8 @@ const PARKS = "#82925f";
 /** Flagstones and concrete. */
 const PAVING = "#cac8c2";
 const ROCK = "#a39f95";
+/** The ground around the railway. */
+const GRAVEL = "#aca69c";
 
 /** Settings of Mapbox Standard: names of places only, and neither its own houses nor its symbols. */
 export function basemapConfig(light: Light): Record<string, unknown> {
@@ -174,7 +179,7 @@ function addGround(map: MapboxMap): void {
     // Cliffs and quays the map has nothing for (scripts/cover.py).
     {
       id: "cover", type: "fill", source: "cover", minzoom: 13, filter: ["!=", ["get", "kind"], "district"],
-      paint: { "fill-color": ["match", ["get", "kind"], "rock", ROCK, PAVING], "fill-opacity": near(13, 14) },
+      paint: { "fill-color": ["match", ["get", "kind"], "rock", ROCK, "yard", GRAVEL, PAVING], "fill-opacity": near(13, 14) },
     },
     texture("grain"),
     { id: "water", type: "fill", "source-layer": "water", minzoom: 13, paint: { "fill-color": GROUND.colorWater } },
@@ -189,24 +194,40 @@ const housesUrl = (raised: boolean) => `houses://${raised ? GROUND_CHANNEL : "fl
 
 let housesRaised = false;
 let housesScale = 1;
+let landmarksShown = false;
 /**
- * Stands the houses on the raised ground, or on a flat one. They rise with the ground, by
- * its scale: they're gone for a while whenever they are built anew. Can be called every frame.
+ * Stands the houses on the raised ground, or on a flat one. They come once the ground is all
+ * the way up: every change of their scale goes to all of Mapbox's workers, too much for each
+ * frame. They're gone for a while whenever they are built anew. Can be called every frame.
  */
 export function raiseHouses(map: MapboxMap, raised: boolean, groundScale: number): void {
-  const scale = raised ? groundScale : 1;
+  const scale = raised && groundScale < 1 ? 0 : 1;
   if (scale !== housesScale) paint(map, HOUSES_LAYER, "building-vertical-scale", (housesScale = scale));
   if (raised === housesRaised) return;
   housesRaised = raised;
   (map.getSource("houses") as { setUrl(url: string): void } | undefined)?.setUrl(housesUrl(raised));
 }
 
+/**
+ * Mapbox's landmarks are ready long before our houses, and would stand alone in an empty city:
+ * they wait for the houses in view. Can be called every frame.
+ */
+export function showLandmarks(map: MapboxMap): void {
+  const close = map.getZoom() >= HOUSES_FROM_ZOOM;
+  const show = close && housesScale > 0 && (landmarksShown || map.isSourceLoaded("houses"));
+  if (show !== landmarksShown) paint(map, LANDMARKS_LAYER, "model-opacity", (landmarksShown = show) ? 1 : 0);
+}
+
 function addHouses(map: MapboxMap): void {
+  landmarksShown = false;
   addTileProvider("houses", housesProvider);
   map.addSource("houses", { type: "vector", provider: "houses", url: housesUrl(housesRaised) } as SourceSpecification);
+  // On a tilted map Mapbox wants coarser tiles than these for what's far off, and leaves whole blocks
+  // empty when there are none. Taking the tiles for smaller ones, it's content farther away.
+  (map.getSource("houses") as unknown as { tileSize: number }).tileSize = window.matchMedia("(pointer: coarse)").matches ? 256 : 128;
   const meters: Expression = ["-", ["get", "height"], ["get", "min_height"]];
   add(map, {
-    id: HOUSES_LAYER, type: "building", source: "houses", "source-layer": "houses", slot: "middle", minzoom: 15,
+    id: HOUSES_LAYER, type: "building", source: "houses", "source-layer": "houses", slot: "middle", minzoom: HOUSES_FROM_ZOOM,
     layout: {
       "building-height": ["get", "height"], "building-base": ["get", "min_height"],
       "building-roof-shape": ["get", "roof"],
@@ -220,11 +241,11 @@ function addHouses(map: MapboxMap): void {
   });
   map.addSource(LANDMARKS_LAYER, { type: "batched-model", url: "mapbox://mapbox.mapbox-3dbuildings-v1" } as unknown as SourceSpecification);
   add(map, {
-    id: LANDMARKS_LAYER, type: "model", source: LANDMARKS_LAYER, slot: "middle", minzoom: 14,
+    id: LANDMARKS_LAYER, type: "model", source: LANDMARKS_LAYER, slot: "middle", minzoom: HOUSES_FROM_ZOOM,
     paint: {
       "model-color": landmarkPaint(GLASS),
       "model-color-mix-intensity": ["match", ["get", "part"], "logo", 0, 1],
-      "model-opacity": ["interpolate", ["linear"], ["zoom"], 14.2, 0, 14.6, 1],
+      "model-opacity": 0,
     },
   });
   addOwnHouses(map);
@@ -242,7 +263,7 @@ function addOwnHouses(map: MapboxMap): void {
   for (const part of OWN_PARTS) {
     for (const { model } of OWN) map.addModel(`${model}-${part}`, new URL(`/models/${model}-${part}.glb`, location.origin).href);
     add(map, {
-      id: `${OWN_LAYER}-${part}`, type: "model", source: OWN_LAYER, slot: "middle", minzoom: 15,
+      id: `${OWN_LAYER}-${part}`, type: "model", source: OWN_LAYER, slot: "middle", minzoom: HOUSES_FROM_ZOOM,
       layout: { "model-id": ["concat", ["get", "model"], `-${part}`] },
       paint: part === "house" ? {} : { "model-color": GLASS, "model-color-mix-intensity": 1, "model-cast-shadows": false },
     });
@@ -302,8 +323,13 @@ export function showFlatBridges(map: MapboxMap, shown: boolean): void {
   const basemap = basemapOf(map);
   if (!basemap) return;
   flatBridges = shown;
-  bridgeFilters ??= new Map(Object.values(basemap._layers).filter((l) => l.id.startsWith("bridge-")).map((l) => [l.id, l.filter]));
-  const beside: Expression = [">=", ["distance", { type: "MultiPolygon", coordinates: footprints }], ON_DECK_M];
+  bridgeFilters ??= new Map(Object.values(basemap._layers).filter((l) => l.id.startsWith("bridge-") && !CLUTTER.test(l.id)).map((l) => [l.id, l.filter]));
+  // Each layer sends its own copy to every one of Mapbox's workers, so with as few numbers as will do.
+  const coordinates = footprints.map((rings) => rings.map((ring) => {
+    const half = ring.length >> 1;
+    return [...thin(ring.slice(0, half + 1), 0.5, Infinity), ...thin(ring.slice(half), 0.5, Infinity).slice(1)].map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]);
+  }));
+  const beside: Expression = [">=", ["distance", { type: "MultiPolygon", coordinates }], ON_DECK_M];
   for (const [id, filter] of bridgeFilters) {
     basemap.setFilter(id, shown ? filter : ["all", filter ?? true, ["step", ["zoom"], true, FLAT_BRIDGES_UNTIL_ZOOM, beside]], { validate: false });
   }

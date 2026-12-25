@@ -13,6 +13,7 @@ import READY from "./data/house-tiles.json";
 import YEARS from "./data/house-years.json";
 import OWN from "./data/own-houses.json";
 import { askGround } from "./groundChannel";
+import { loadGenerator, mend, unitMeters, type Works } from "./houses.mend";
 import { GROUND_ZOOM, sample } from "./leveling";
 
 type Point = [number, number];
@@ -31,6 +32,8 @@ interface House {
   floors?: number;
   /** The house a chimney stands on. */
   on?: number;
+  /** Where a cut house's pieces all take the ground's height, so their roofs meet. */
+  spot?: Point;
 }
 interface ReadyProperties {
   source_id: number;
@@ -43,6 +46,8 @@ interface ReadyProperties {
   style?: number;
   floors?: number;
   on?: number;
+  ground_u?: number;
+  ground_v?: number;
 }
 interface Request { url: string }
 
@@ -135,8 +140,8 @@ function readReady(data: ArrayBuffer): House[] {
   for (let i = 0; layer && i < layer.length; i++) {
     const feature = layer.feature(i);
     const points = feature.loadGeometry()[0]!.map((p): Point => [p.x, p.y]);
-    const { source_id: id, height, min_height: base, roof, wall, roof_color: roofColor, cross_perc: covered, style, floors, on } = feature.properties as unknown as ReadyProperties;
-    if (feature.type === 3) houses.set(id, { id, ring: points.slice(0, -1), walls: [], height, base, roof, wall, roofColor, style, floors, on });
+    const { source_id: id, height, min_height: base, roof, wall, roof_color: roofColor, cross_perc: covered, style, floors, on, ground_u: u, ground_v: v } = feature.properties as unknown as ReadyProperties;
+    if (feature.type === 3) houses.set(id, { id, ring: points.slice(0, -1), walls: [], height, base, roof, wall, roofColor, style, floors, on, ...(u !== undefined && v !== undefined && { spot: [u, v] as Point }) });
     else houses.get(id)?.walls.push([points[0]!, points[1]!, covered]);
   }
   return [...houses.values()];
@@ -170,18 +175,52 @@ async function raise(houses: House[], ground: string, x: number, y: number): Pro
   return houses.map((house) => {
     const roof = house.on !== undefined && level.get(house.on);
     if (roof) return { ...house, base: roof + house.base, height: roof + house.height };
-    const under = house.ring.map(([u, v]) => sample(heights, size, inside(((x + u / EXTENT) / share - tileX) * size), inside(((y + v / EXTENT) / share - tileY) * size)));
+    const heightOf = ([u, v]: Point) => sample(heights, size, inside(((x + u / EXTENT) / share - tileX) * size), inside(((y + v / EXTENT) / share - tileY) * size));
+    const under = house.ring.map(heightOf);
     const lowest = Math.min(...under);
-    const middle = under.reduce((sum, up) => sum + up, 0) / under.length;
+    const middle = house.spot ? heightOf(house.spot) : under.reduce((sum, up) => sum + up, 0) / under.length;
     level.set(house.id, middle);
     return { ...house, base: house.base ? middle + house.base : lowest, height: middle + house.height };
   });
 }
 
+let generator: Promise<Works | null> | undefined;
+/** The houses in shapes that Mapbox can build. Once they stand on the ground, so a house's pieces stand alike. */
+async function mended(houses: House[], y: number): Promise<House[]> {
+  // Tried again with the next tile if it didn't come.
+  const works = await (generator ??= loadGenerator().catch(() => ((generator = undefined), null)));
+  if (!works) return houses;
+  const meters = unitMeters(y);
+  let next = houses.reduce((most, { id }) => Math.max(most, id), 0) + 1;
+  const gone = new Set<number>();
+  return houses.flatMap((house) => {
+    // A chimney comes after its house.
+    if (house.on !== undefined) return gone.has(house.on) ? [] : [house];
+    const pieces = mend(house, works, meters);
+    if (!pieces.length) gone.add(house.id);
+    return pieces.map((piece, i) => (i ? { ...piece, id: next++ } : piece));
+  });
+}
+
+/** Asks again when Mapbox has been asked too much at once, or the tile's houses would stay away. */
+async function fetchPatiently(url: URL, signal: AbortSignal): Promise<Response> {
+  for (let wait = 1000; ; wait *= 2) {
+    const response = await fetch(url, { signal });
+    if ((response.status !== 429 && response.status < 500) || wait > 16_000) return response;
+    await new Promise((resolve) => setTimeout(resolve, wait * (1 + Math.random())));
+  }
+}
+
 const zigzag = (n: number) => (n << 1) ^ (n >> 31);
 
+/**
+ * Mapbox takes houses by the edges of two tiles for the same one if their ids are, and hides one of
+ * them. Ours count from 1 in every tile, so each tile gets numbers of its own (up to 2^30).
+ */
+const firstId = (x: number, y: number) => ((x % 128) * 128 + (y % 128)) * 65_536;
+
 /** Writes a tile with a layer "houses": each house's floor plan, and its walls as lines. */
-function writeTile(houses: House[]): ArrayBuffer {
+function writeTile(houses: House[], first: number): ArrayBuffer {
   const keys: string[] = [];
   const values = new Map<string | number, number>();
   const pbf = new Pbf();
@@ -209,8 +248,8 @@ function writeTile(houses: House[]): ArrayBuffer {
     pbf.writeVarintField(15, 2);
     pbf.writeStringField(1, "houses");
     for (const { id, ring, walls, height, base, roof, wall, roofColor, style, floors } of houses) {
-      feature(id, 3, ring, { source_id: id, height, min_height: base, roof, wall, roof_color: roofColor, ...(style !== undefined && floors !== undefined && { style, floors }) });
-      for (const [a, b, covered] of walls) feature(id, 2, [a, b], { source_id: id, cross_perc: covered, distance_to_road: 10, height, min_height: base });
+      feature(first + id, 3, ring, { source_id: id, height, min_height: base, roof, wall, roof_color: roofColor, ...(style !== undefined && floors !== undefined && { style, floors }) });
+      for (const [a, b, covered] of walls) feature(first + id, 2, [a, b], { source_id: id, cross_perc: covered, distance_to_road: 10, height, min_height: base });
     }
     for (const key of keys) pbf.writeStringField(3, key);
     for (const value of values.keys()) {
@@ -238,13 +277,13 @@ export default class HouseTiles {
     const ground = url.searchParams.get("ground");
     url.searchParams.delete("ground");
     const ready = READY.some(([west, north, east, south]) => x >= west! && x <= east! && y >= north! && y <= south!);
-    const response = await fetch(ready ? new URL(`/houses/${x}/${y}.pbf`, self.location.origin) : url, { signal });
+    const response = await fetchPatiently(ready ? new URL(`/houses/${x}/${y}.pbf`, self.location.origin) : url, signal);
     // Out at sea there is no tile.
     if (response.status === 404) return { data: null };
     if (!response.ok) throw new Error(`Houses ${Z}/${x}/${y}: ${response.status}`);
     const data = await response.arrayBuffer();
-    if (ready && !ground) return { data };
     const houses = withoutOwn(ready ? readReady(data) : readHouses(data, x, y), x, y);
-    return { data: writeTile(ground && houses.length ? await raise(houses, ground, x, y).catch(() => houses) : houses) };
+    const standing = ground && houses.length ? await raise(houses, ground, x, y).catch(() => houses) : houses;
+    return { data: writeTile(await mended(standing, y).catch(() => standing), firstId(x, y)) };
   }
 }

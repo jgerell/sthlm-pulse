@@ -4,7 +4,7 @@ import { SolidPolygonLayer } from "@deck.gl/layers";
 import { MercatorCoordinate } from "mapbox-gl/esm";
 import coverUrl from "./data/cover.json?url";
 import type { Light } from "./daylight";
-import { groundRise, groundScale, groundVersion, trueHeight } from "./ground";
+import { groundRise, groundScale, groundVersion, hasGround, trueHeight } from "./ground";
 
 type Point = [number, number];
 type Vec = [number, number, number];
@@ -33,8 +33,6 @@ const COLORS: Record<Light, { rock: RGB; green: RGB }> = {
 };
 
 let rocks: Point[][] = [];
-let facets: Facet[] = [];
-let builtOn = 0;
 
 export async function loadRocks(): Promise<void> {
   const cover = (await (await fetch(coverUrl)).json()) as { features: { properties: { kind: string }; geometry: { type: string; coordinates: unknown } }[] };
@@ -65,64 +63,85 @@ function inside(line: Point[], x: number, y: number): boolean {
   return within;
 }
 
-function build(): Facet[] {
+/** One rock's facets. */
+function build(line: Point[]): Facet[] {
   const out: Facet[] = [];
   const [stepX, stepY] = [STEP_M / M_LON, STEP_M / M_LAT];
-  for (const line of rocks) {
-    const known = line.filter(([x]) => !Number.isNaN(x));
-    const [xs, ys] = [known.map((p) => p[0]), known.map((p) => p[1])];
-    const [west, east] = [Math.floor(Math.min(...xs) / stepX), Math.ceil(Math.max(...xs) / stepX)];
-    const [south, north] = [Math.floor(Math.min(...ys) / stepY), Math.ceil(Math.max(...ys) / stepY)];
-    const width = east - west + 1;
-    const cells = new Set<number>();
-    for (let r = south; r < north; r++) for (let c = west; c < east; c++) if (inside(line, (c + 0.5) * stepX, (r + 0.5) * stepY)) cells.add((r - south + 1) * width + c - west);
-    const spots = new Map<number, Vec>();
-    const spot = (c: number, r: number): Vec => {
-      const key = (r - south + 1) * width + c - west;
-      const found = spots.get(key);
-      if (found) return found;
-      const within = cells.has(key) && cells.has(key - width) && (c === west || (cells.has(key - 1) && cells.has(key - width - 1)));
-      const x = (c + (within ? chance(c, r) * 0.7 - 0.35 : 0)) * STEP_M;
-      const y = (r + (within ? chance(c, r, 1) * 0.7 - 0.35 : 0)) * STEP_M;
-      const z = heightOf(x, y);
-      let made: Vec = [x, y, z - EDGE_M];
-      if (within) {
-        const [dx, dy] = [(heightOf(x + 2, y) - heightOf(x - 2, y)) / 4, (heightOf(x, y + 2) - heightOf(x, y - 2)) / 4];
-        const long = Math.hypot(dx, dy, 1);
-        // Blocks some meters wide, and smaller ones on them. Little on level ground.
-        const rough = Math.min(1, 0.25 + Math.hypot(dx, dy));
-        const push = OUT.from + OUT.more * rough * (0.6 * chance(Math.floor(c / 3), Math.floor(r / 2), 2) + 0.4 * chance(c, r, 3));
-        made = [x - (dx / long) * push, y - (dy / long) * push, z + push / long];
-      }
-      spots.set(key, made);
-      return made;
-    };
-    for (const key of cells) {
-      const [c, r] = [(key % width) + west, Math.floor(key / width) - 1 + south];
-      const [a, b, d, e] = [spot(c, r), spot(c + 1, r), spot(c + 1, r + 1), spot(c, r + 1)];
-      for (const [p, q, s] of chance(c, r, 4) < 0.5 ? [[a, b, d], [a, d, e]] as const : [[a, b, e], [b, d, e]] as const) {
-        const [u, v] = [[q[0] - p[0], q[1] - p[1], q[2] - p[2]], [s[0] - p[0], s[1] - p[1], s[2] - p[2]]] as [Vec, Vec];
-        const n: Vec = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        const long = Math.hypot(...n) || 1;
-        const lit = (n[0] * SUN[0] + n[1] * SUN[1] + n[2] * SUN[2]) / long;
-        out.push({
-          polygon: [p, q, s].map(([x, y, z]) => [x / M_LON, y / M_LAT, z]),
-          shade: 0.9 + 0.24 * lit + 0.06 * (chance(p[0], q[1], s[0]) - 0.5),
-          green: Math.max(0, Math.min(1, (n[2] / long - 0.86) * 9)) * (0.4 + 0.6 * chance(c, r, 5)),
-        });
-      }
+  const known = line.filter(([x]) => !Number.isNaN(x));
+  const [xs, ys] = [known.map((p) => p[0]), known.map((p) => p[1])];
+  const [west, east] = [Math.floor(Math.min(...xs) / stepX), Math.ceil(Math.max(...xs) / stepX)];
+  const [south, north] = [Math.floor(Math.min(...ys) / stepY), Math.ceil(Math.max(...ys) / stepY)];
+  const width = east - west + 1;
+  const cells = new Set<number>();
+  for (let r = south; r < north; r++) for (let c = west; c < east; c++) if (inside(line, (c + 0.5) * stepX, (r + 0.5) * stepY)) cells.add((r - south + 1) * width + c - west);
+  const spots = new Map<number, Vec>();
+  const spot = (c: number, r: number): Vec => {
+    const key = (r - south + 1) * width + c - west;
+    const found = spots.get(key);
+    if (found) return found;
+    const within = cells.has(key) && cells.has(key - width) && (c === west || (cells.has(key - 1) && cells.has(key - width - 1)));
+    const x = (c + (within ? chance(c, r) * 0.7 - 0.35 : 0)) * STEP_M;
+    const y = (r + (within ? chance(c, r, 1) * 0.7 - 0.35 : 0)) * STEP_M;
+    const z = heightOf(x, y);
+    let made: Vec = [x, y, z - EDGE_M];
+    if (within) {
+      const [dx, dy] = [(heightOf(x + 2, y) - heightOf(x - 2, y)) / 4, (heightOf(x, y + 2) - heightOf(x, y - 2)) / 4];
+      const long = Math.hypot(dx, dy, 1);
+      // Blocks some meters wide, and smaller ones on them. Little on level ground.
+      const rough = Math.min(1, 0.25 + Math.hypot(dx, dy));
+      const push = OUT.from + OUT.more * rough * (0.6 * chance(Math.floor(c / 3), Math.floor(r / 2), 2) + 0.4 * chance(c, r, 3));
+      made = [x - (dx / long) * push, y - (dy / long) * push, z + push / long];
+    }
+    spots.set(key, made);
+    return made;
+  };
+  for (const key of cells) {
+    const [c, r] = [(key % width) + west, Math.floor(key / width) - 1 + south];
+    const [a, b, d, e] = [spot(c, r), spot(c + 1, r), spot(c + 1, r + 1), spot(c, r + 1)];
+    for (const [p, q, s] of chance(c, r, 4) < 0.5 ? [[a, b, d], [a, d, e]] as const : [[a, b, e], [b, d, e]] as const) {
+      const [u, v] = [[q[0] - p[0], q[1] - p[1], q[2] - p[2]], [s[0] - p[0], s[1] - p[1], s[2] - p[2]]] as [Vec, Vec];
+      const n: Vec = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const long = Math.hypot(...n) || 1;
+      const lit = (n[0] * SUN[0] + n[1] * SUN[1] + n[2] * SUN[2]) / long;
+      out.push({
+        polygon: [p, q, s].map(([x, y, z]) => [x / M_LON, y / M_LAT, z]),
+        shade: 0.9 + 0.24 * lit + 0.06 * (chance(p[0], q[1], s[0]) - 0.5),
+        green: Math.max(0, Math.min(1, (n[2] / long - 0.86) * 9)) * (0.4 + 0.6 * chance(c, r, 5)),
+      });
     }
   }
   return out;
 }
 
-/** Built on the ground as it is: again when more of it has come. */
-export function rockLayer(light: Light, shown: boolean, beforeId: string) {
+/** All of them at once would stop the map for half a second: this long is spent on them for each picture. */
+const SLICE_MS = 4;
+/** Facets in a layer, which deck.gl takes in one go. */
+const LAYER_FACETS = 6000;
+const layers: Facet[][] = [];
+let building: { version: number; next: number; at: number; facets: Facet[] } | null = null;
+
+/** Builds some more of them on the ground as it is: again when more of it has come. */
+function buildSome(): void {
+  if (!hasGround() || rocks.length === 0) return;
+  if (building?.version !== groundVersion()) building = { version: groundVersion(), next: 0, at: 0, facets: [] };
+  const until = performance.now() + SLICE_MS;
+  while (building.next < rocks.length && performance.now() < until) {
+    building.facets = building.facets.concat(build(rocks[building.next++]!));
+    const last = building.next === rocks.length;
+    if (building.facets.length < LAYER_FACETS && !last) continue;
+    layers[building.at++] = building.facets;
+    building.facets = [];
+    if (last) layers.length = building.at;
+    return;
+  }
+}
+
+export function rockLayers(light: Light, shown: boolean, beforeId: string) {
+  buildSome();
   const visible = shown && groundScale() > 0;
-  if (visible && builtOn !== groundVersion()) [facets, builtOn] = [build(), groundVersion()];
   const { rock, green } = COLORS[light];
-  return new SolidPolygonLayer<Facet>({
-    id: "rocks",
+  return layers.map((facets, n) => new SolidPolygonLayer<Facet>({
+    id: `rocks-${n}`,
     ...{ slot: "middle", beforeId, extensions: groundRise },
     data: facets,
     visible,
@@ -132,5 +151,5 @@ export function rockLayer(light: Light, shown: boolean, beforeId: string) {
     parameters: { cullMode: "none" },
     material: false,
     updateTriggers: { getFillColor: light },
-  });
+  }));
 }

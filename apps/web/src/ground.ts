@@ -6,7 +6,7 @@ import { LayerExtension, project, type Layer } from "@deck.gl/core";
 import { addTileProvider, MercatorCoordinate, type Map as MapboxMap } from "mapbox-gl/esm";
 import providerUrl from "./ground.provider.ts?worker&url";
 import type { GroundReply, GroundRequest } from "./ground.worker";
-import { GROUND_ZOOM, sample } from "./leveling";
+import { CLOSE_ZOOM, GROUND_ZOOM, LAND_ZOOM, makerOf, sample } from "./leveling";
 
 type Point = [number, number];
 type Device = Layer["context"]["device"];
@@ -20,6 +20,8 @@ export const GROUND_TILE_SIZE = 512;
 /** From flat to full height between these zoom levels: further out it can't be seen. */
 const FLAT_BELOW = 11;
 const FULL_FROM = 12.8;
+/** Loaded a little before it shows. */
+const LOAD_FROM = 10;
 
 const TILES = 2 ** GROUND_ZOOM;
 /** Tiles kept around the middle of the map, on each side of a square. */
@@ -30,7 +32,7 @@ const MIDDLE_FROM_ZOOM = 14;
 const MIDDLE_SIDE = 4;
 const RETRY_MS = 15_000;
 /** How long the ground takes to rise once its heights are in. */
-const RISE_MS = 900;
+const RISE_MS = 500;
 
 /**
  * Where the landmarks have their own level ground (PADS in scripts/rebuilt.py), as west, south, east, north:
@@ -40,6 +42,8 @@ const HELD: [number, number, number, number][] = [
   [18.06454, 59.32507, 18.07528, 59.32935],
   [18.06285, 59.33163, 18.06618, 59.33307],
 ];
+/** The tracks beside the central station, whose hall stands on them: they lie between these two lines, from north to south. */
+const HELD_TRACKS = { west: [[18.0546, 59.3309], [18.0576, 59.3283]], east: [[18.0574, 59.3309], [18.0590, 59.3283]] } as const;
 
 interface HeightTile {
   tileID: { canonical: { z: number; x: number; y: number } };
@@ -59,9 +63,19 @@ export function holdGround(map: MapboxMap, source: string): void {
       const [column, row] = [(at: number) => (at * 2 ** z - x) * dem.dim, (at: number) => (at * 2 ** z - y) * dem.dim];
       return [column(from.x), row(from.y), column(to.x), row(to.y)] as const;
     }).filter(([left, top, right, bottom]) => right > 0 && bottom > 0 && left < dem.dim && top < dem.dim);
-    if (!held.length) return;
+    const sides = [HELD_TRACKS.west, HELD_TRACKS.east].map((side) => side.map((point) => {
+      const { x: px, y: py } = MercatorCoordinate.fromLngLat([...point]);
+      return [(px * 2 ** z - x) * dem.dim, (py * 2 ** z - y) * dem.dim] as const;
+    }));
+    const [[[ax, top], [bx, bottom]], [[cx], [dx]]] = sides as [[[number, number], [number, number]], [[number, number], [number, number]]];
+    const byTracks = Math.max(bx, dx) > 0 && bottom > 0 && ax < dem.dim && top < dem.dim;
+    if (!held.length && !byTracks) return;
+    const onTracks = (column: number, row: number) => {
+      const f = (row - top) / (bottom - top);
+      return byTracks && f > 0 && f < 1 && column > ax + (bx - ax) * f && column < cx + (dx - cx) * f;
+    };
     const { set } = dem;
-    dem.set = (column, row, height) => held.some(([left, top, right, bottom]) => column > left && column < right && row > top && row < bottom) ? 0 : set.call(dem, column, row, height);
+    dem.set = (column, row, height) => onTracks(column, row) || held.some(([left, top, right, bottom]) => column > left && column < right && row > top && row < bottom) ? 0 : set.call(dem, column, row, height);
   });
 }
 
@@ -80,24 +94,49 @@ let lastFrame = 0;
 const tiles = new Map<string, Float32Array | Promise<void>>();
 let retryAt = 0;
 
-const worker = new Worker(new URL("./ground.worker.ts", import.meta.url), { type: "module" });
+/** Leveling a square takes one worker several seconds; each keeps some tiles in memory, which phones have less of. */
+const MOST_WORKERS = window.matchMedia("(pointer: coarse)").matches ? 2 : 4;
+const workers = Array.from(
+  { length: Math.max(1, Math.min(MOST_WORKERS, Math.floor(navigator.hardwareConcurrency / 2))) },
+  () => new Worker(new URL("./ground.worker.ts", import.meta.url), { type: "module" }),
+);
 const waiting = new Map<number, { resolve: (tile: Float32Array) => void; reject: (error: Error) => void }>();
 let requests = 0;
-worker.onmessage = ({ data: { id, tile, error } }: MessageEvent<GroundReply>) => {
-  const request = waiting.get(id)!;
-  waiting.delete(id);
-  if (tile) request.resolve(tile);
-  else request.reject(new Error(error));
-};
-
-worker.postMessage({ channel: GROUND_CHANNEL } satisfies GroundRequest);
+workers.forEach((worker, share) => {
+  worker.onmessage = ({ data: { id, tile, error } }: MessageEvent<GroundReply>) => {
+    const request = waiting.get(id)!;
+    waiting.delete(id);
+    if (tile) request.resolve(tile);
+    else request.reject(new Error(error));
+  };
+  worker.postMessage({ channel: GROUND_CHANNEL, share, of: workers.length } satisfies GroundRequest);
+});
 addTileProvider(GROUND_PROVIDER, providerUrl);
 
-function askFor(z: number, x: number, y: number): Promise<Float32Array> {
+function askFor(z: number, x: number, y: number, later: boolean): Promise<Float32Array> {
   const id = requests++;
   const tile = new Promise<Float32Array>((resolve, reject) => waiting.set(id, { resolve, reject }));
-  worker.postMessage({ id, z, x, y } satisfies GroundRequest);
+  workers[makerOf(z, x, y, workers.length)]!.postMessage({ id, z, x, y, later } satisfies GroundRequest);
   return tile;
+}
+
+/**
+ * Gets the ground of a place ready in the workers: as Mapbox draws it close up, or, while the
+ * streets aren't known yet, the land they are to be laid in.
+ */
+export function warmGround(center: { lng: number; lat: number }): void {
+  const zoom = streetsGiven ? CLOSE_ZOOM : LAND_ZOOM;
+  const { x, y } = MercatorCoordinate.fromLngLat(center);
+  const [left, top] = [Math.round(x * 2 ** zoom) - 1, Math.round(y * 2 ** zoom) - 1];
+  for (const [column, row] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+    const [tileX, tileY] = [left + column, top + row];
+    hurry(zoom, tileX, tileY);
+  }
+}
+
+/** Has a tile made right away, without waiting for it here. */
+function hurry(zoom: number, x: number, y: number): void {
+  workers[makerOf(zoom, x, y, workers.length)]!.postMessage({ warm: zoom, x, y } satisfies GroundRequest);
 }
 
 let streetsGiven = false;
@@ -108,11 +147,15 @@ let streetsGiven = false;
 export function layStreets(streets: Float32Array[], beds: readonly Float32Array[], cut: Float32Array, under: Float32Array): void {
   if (streetsGiven) return;
   streetsGiven = true;
-  worker.postMessage({ streets, beds, cut, under } satisfies GroundRequest, streets.map((street) => street.buffer));
+  for (const worker of workers) worker.postMessage({ streets, beds, cut, under } satisfies GroundRequest);
 }
 
-async function loadTile(key: string, x: number, y: number): Promise<void> {
-  tiles.set(key, await askFor(GROUND_ZOOM, x, y));
+/** Asked for while they were out of view: these wait for all others. */
+const unhurried = new Set<string>();
+
+async function loadTile(key: string, x: number, y: number, later: boolean): Promise<void> {
+  tiles.set(key, await askFor(GROUND_ZOOM, x, y, later));
+  unhurried.delete(key);
 }
 
 /** Moves the square along with the view, once its tiles have loaded. Called every frame. */
@@ -124,7 +167,7 @@ export function updateGround(map: MapboxMap, on: boolean): void {
   if (on && loaded) risen = Math.min(1, risen + Math.min(100, now - lastFrame) / RISE_MS);
   lastFrame = now;
   raised = on ? share * risen * risen * (3 - 2 * risen) : 0;
-  if (!on || share === 0) return;
+  if (!on || zoom < LOAD_FROM) return;
 
   const { x, y } = MercatorCoordinate.fromLngLat(map.getCenter());
   const [cx, cy] = [x * TILES, y * TILES];
@@ -138,9 +181,15 @@ export function updateGround(map: MapboxMap, on: boolean): void {
   });
   if (performance.now() > retryAt) {
     // From the middle and out.
-    for (const { key, tileX, tileY } of wanted.toSorted((a, b) => a.out - b.out)) {
-      if (tiles.has(key)) continue;
-      tiles.set(key, loadTile(key, tileX, tileY).catch(() => {
+    for (const { key, tileX, tileY, out } of wanted.toSorted((a, b) => a.out - b.out)) {
+      const later = out > MIDDLE_SIDE / 2;
+      if (tiles.has(key)) {
+        // The view has got there meanwhile.
+        if (!later && unhurried.delete(key)) hurry(GROUND_ZOOM, tileX, tileY);
+        continue;
+      }
+      if (later) unhurried.add(key);
+      tiles.set(key, loadTile(key, tileX, tileY, later).catch(() => {
         tiles.delete(key);
         retryAt = performance.now() + RETRY_MS;
       }));

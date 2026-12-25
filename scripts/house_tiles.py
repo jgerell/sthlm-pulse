@@ -15,7 +15,7 @@ boundingBox=/WGS84 "17.98 59.265 18.15 59.37", and for the years "17.5 59.0 18.7
 recordSchema=presentation, in the subdirectory years.
 
 Mapbox's "building" layer draws windows only on walls that are given as lines of their own,
-skips houses with courtyards, and skips houses reaching more than 24 m outside their tile.
+skips houses with courtyards, and skips houses reaching more than 12 m outside their tile.
 So every wall towards the open is written as a line, and such houses are cut in pieces.
 """
 import collections, glob, html, json, math, os, re, statistics, struct, sys
@@ -23,7 +23,8 @@ from shapely import STRtree, box, make_valid
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import split, polygonize, unary_union
 
-Z, EXTENT, PADDING = 15, 4096, 150
+# How far a house may reach outside its tile: Mapbox allows 163, in units half this size.
+Z, EXTENT, PADDING = 15, 4096, 80
 # The tiles made, west, north, east and south: the city between the tolls, and around Globen.
 AREAS = [(18023, 9632, 18032, 9640), (18025, 9642, 18032, 9645)]
 WEB = os.path.join(os.path.dirname(__file__), "../apps/web")
@@ -147,6 +148,17 @@ def in_tiles(shape):
     return [((tx, ty), shape)]
 
 
+def shared_spot(shape, tiles):
+    """Where the pieces of a cut house all take the ground's height: on the border between two of its
+    tiles, as each tile knows only its own ground."""
+    (ax, ay), *others = sorted(tiles)
+    if others:
+        bx, by = others[-1]
+        met = shape.intersection(tile_line(bx, True) if bx != ax else tile_line(by, False))
+        if not met.is_empty: return met.centroid
+    return shape.centroid
+
+
 # --- The register of buildings ---
 def register(directory):
     """Every building in it: where, the year it was finished, facade, roofing and roof."""
@@ -260,7 +272,7 @@ class Layer:
     def encode(self):
         def value(kind, v):
             if kind == "str": return field(1, v.encode())
-            if kind == "int": return integer(5, v)
+            if kind == "int": return integer(4, v % 2 ** 64)  # int64: negative as its complement
             return varint(3 << 3 | 1) + struct.pack("<d", v)
         body = integer(15, 2) + field(1, b"houses") + b"".join(self.features)
         body += b"".join(field(3, k.encode()) for k in self.keys) + b"".join(field(4, value(*v)) for v in self.values) + integer(5, EXTENT)
@@ -333,8 +345,9 @@ def main(directory, files):
         pieces = [placed for piece in without_holes(shape) for placed in in_tiles(piece)]
         cut += len(pieces) > 1
         outline = shape.boundary
-        # Roofs that slope would leave a valley where a house has been cut.
-        if len(pieces) > 1 and roof != "flat": roof = "parapet"
+        spot = tile_xy(*shared_spot(shape, {tile for tile, _ in pieces}).coords[0]) if len(pieces) > 1 else None
+        # Roofs that slope would leave a valley where a house has been cut, and a parapet a line.
+        if spot: roof = "flat"
         near = [shapes[j] for j in tree.query(shape.buffer(1)) if j != i]
         standing = []
         for (tx, ty), piece in pieces:
@@ -349,7 +362,8 @@ def main(directory, files):
             layer = layers.setdefault((tx, ty), Layer())
             nid += 1
             layer.add(nid, 3, [ring], {"source_id": nid, "height": round(float(height), 1), "min_height": round(float(base), 1), "roof": roof,
-                                       "wall": wall, "roof_color": roof_color, "style": style_id, "floors": floors})
+                                       "wall": wall, "roof_color": roof_color, "style": style_id, "floors": floors,
+                                       **({"ground_u": round((spot[0] - tx) * EXTENT), "ground_v": round((spot[1] - ty) * EXTENT)} if spot else {})})
             standing.append(((tx, ty), piece, nid))
             if height - base < 4: continue
             for a, b in zip(piece.exterior.coords, piece.exterior.coords[1:]):

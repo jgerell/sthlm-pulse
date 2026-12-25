@@ -1,7 +1,7 @@
-// The metro on its real tracks. SL's lines wander some meters beside them and cross
-// each other, which shows most where four tracks run side by side, at Gamla stan.
-// metro.json has each line's track in both directions with where the trains stop, in
-// the middle of the platforms (see scripts/metro.py).
+// The metro and the commuter trains on their real tracks. SL's lines wander some meters
+// beside them and cross each other, and the commuter trains' take a short cut over the
+// houses at Tomteboda. metro.json and rail.json have each line's track in both directions
+// with where the trains stop, in the middle of the platforms (see scripts/metro.py and rail.py).
 import { readFile } from "node:fs/promises";
 
 const M_LAT = 111_320;
@@ -22,10 +22,10 @@ export interface Stop {
 }
 
 /** A line's track from its first stop to its last, with SL's distances; null when it isn't known. */
-export type LayMetro = (line: string, stops: Stop[]) => { coords: number[]; dist: number[] } | null;
+export type LayTrack = (line: string, stops: Stop[]) => { coords: number[]; dist: number[] } | null;
 
-export async function loadMetro(): Promise<LayMetro> {
-  const rows = JSON.parse(await readFile(new URL("./metro.json", import.meta.url), "utf8")) as
+export async function loadTracks(file: "metro.json" | "rail.json"): Promise<LayTrack> {
+  const rows = JSON.parse(await readFile(new URL(`./${file}`, import.meta.url), "utf8")) as
     { line: string; coords: number[]; stops: [string, number][] }[];
   const tracks = rows.map(({ line, coords, stops }): Track => {
     const along = [0];

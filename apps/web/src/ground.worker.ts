@@ -3,14 +3,17 @@
 import allStreets from "./data/streets.bin?url";
 import rebuiltGround from "./data/rebuilt.bin?url";
 import shoreline from "./data/water.bin?url";
-import { CLOSE_ZOOM, flood, GROUND_MARGIN, GROUND_ZOOM, LAND_ZOOM, layGround, levelLand, MARGIN, putRebuilt, refine, sample, STREET_REACH, withWater, type ChannelReply, type ChannelRequest, type Ground, type Land, type Rebuilt, type Street } from "./leveling";
+import { CLOSE_ZOOM, flood, GROUND_MARGIN, GROUND_ZOOM, LAND_ZOOM, layGround, levelLand, makerOf, MARGIN, putRebuilt, refine, sample, STREET_REACH, withWater, type ChannelReply, type ChannelRequest, type Ground, type Land, type Rebuilt, type Street } from "./leveling";
 
 export type GroundRequest =
   /** The timetable's streets and tracks as lon, lat pairs, the metro's tracks as lon, lat, height, what the ground is cut down to as lon, lat, height, and what it stays below as lon, lat, height, half the width in meters. Tiles wait for them. */
   | { streets: Float32Array[]; beds: readonly Float32Array[]; cut: Float32Array; under: Float32Array }
-  /** Where ground.provider.ts asks for tiles. */
-  | { channel: string }
-  | { id: number; z: number; x: number; y: number };
+  /** Where ground.provider.ts asks for tiles, and which share of them this worker makes. */
+  | { channel: string; share: number; of: number }
+  /** A tile that will be asked for soon, or that can't wait any longer. */
+  | { warm: number; x: number; y: number }
+  /** `later` for one out of view. */
+  | { id: number; z: number; x: number; y: number; later: boolean };
 export type GroundReply = { id: number; tile?: Float32Array; error?: string };
 
 const SOURCE_TILES = "https://tiles.mapterhorn.com";
@@ -61,10 +64,36 @@ const sourceTile = remember(async (z, x, y) => {
     heights[i] = Math.max(0, data[i * 4]! * 256 + data[i * 4 + 1]! + data[i * 4 + 2]! / 256 - 32768);
   }
   return heights;
-}, 40);
+}, 30);
 
-/** Streets by the tile they pass, in samples from the world's northwest corner. */
-const streetsIn = new Map<string, Set<Street>>();
+/** Marked squares, in blocks of 64 by 64: a set of a million numbers takes seconds to fill. */
+class Marks {
+  private readonly blocks = new Map<number, Uint32Array>();
+  private key = -1;
+  private block: Uint32Array | undefined;
+
+  private find(x: number, y: number): void {
+    const key = (x >> 6) * 2 ** 17 + (y >> 6);
+    if (key === this.key) return;
+    this.key = key;
+    this.block = this.blocks.get(key);
+  }
+
+  has(x: number, y: number): boolean {
+    this.find(x, y);
+    return this.block !== undefined && (this.block[(y & 63) * 2 + ((x >> 5) & 1)]! & (1 << (x & 31))) !== 0;
+  }
+
+  add(x: number, y: number): void {
+    this.find(x, y);
+    if (!this.block) this.blocks.set(this.key, (this.block = new Uint32Array(128)));
+    this.block[(y & 63) * 2 + ((x >> 5) & 1)]! |= 1 << (x & 31);
+  }
+}
+
+/** Streets by the tile they pass (`tileKey`), in samples from the world's northwest corner. */
+const streetsIn = new Map<number, Set<Street>>();
+const tileKey = (x: number, y: number): number => x * 2 ** GROUND_ZOOM + y;
 /** In samples from the world's northwest corner, with heights. */
 const cut: number[] = [];
 /** By tile, with half the width in samples too. */
@@ -75,8 +104,8 @@ const streets = new Promise<void>((resolve) => (streetsReady = resolve));
 /** Takes the streets by their middle, and the traffic's lines only where there is none: a lane can hang over the edge of a cliff. */
 function takeStreets(middles: Line[], traffic: Float32Array[]): void {
   // Hundreds of lines share the same streets: each stretch is laid once per direction.
-  const seen = new Set<number>();
-  const covered = new Set<number>();
+  const seen = new Marks();
+  const covered = new Marks();
   for (const [n, { points: line, heights, minor }] of [...middles, ...traffic.map((points): Line => ({ points, minor: false }))].entries()) {
     const isMiddle = n < middles.length;
     const xy: number[] = [];
@@ -84,7 +113,8 @@ function takeStreets(middles: Line[], traffic: Float32Array[]): void {
     for (let i = 0; i < line.length; i += 2) {
       const x = (line[i]! / 360 + 0.5) * world;
       const y = (0.5 - Math.asinh(Math.tan((line[i + 1]! * Math.PI) / 180)) / (2 * Math.PI)) * world;
-      const [fromX, fromY] = i ? xy.slice(-2) as [number, number] : [x, y];
+      const fromX = i ? xy[xy.length - 2]! : x;
+      const fromY = i ? xy[xy.length - 1]! : y;
       const steps = Math.ceil(Math.hypot(x - fromX, y - fromY)) || (i ? 0 : 1);
       for (let n = 1; n <= steps; n++) {
         xy.push(fromX + ((x - fromX) * n) / steps, fromY + ((y - fromY) * n) / steps);
@@ -93,15 +123,15 @@ function takeStreets(middles: Line[], traffic: Float32Array[]): void {
     }
     const count = xy.length / 2;
     const isNew = (p: number) => {
-      const cell = Math.floor(xy[p * 2]! / 2) * world + Math.floor(xy[p * 2 + 1]! / 2);
+      const x = Math.floor(xy[p * 2]!);
+      const y = Math.floor(xy[p * 2 + 1]!);
       if (isMiddle) {
-        covered.add(cell);
+        covered.add(x >> 1, y >> 1);
         return true;
       }
-      const key = Math.floor(xy[p * 2]!) * world + Math.floor(xy[p * 2 + 1]!);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      for (const row of [-1, 0, 1]) for (const column of [-1, 0, 1]) if (covered.has(cell + column * world + row)) return false;
+      if (seen.has(x, y)) return false;
+      seen.add(x, y);
+      for (let row = -1; row <= 1; row++) for (let column = -1; column <= 1; column++) if (covered.has((x >> 1) + column, (y >> 1) + row)) return false;
       return true;
     };
     for (let p = 0; p < count; p++) {
@@ -116,13 +146,18 @@ function takeStreets(middles: Line[], traffic: Float32Array[]): void {
         minor,
         ...(heights && { heights: Float32Array.from(ups.slice(from, p + 1 + STREET_REACH)) }),
       };
+      // Mostly the same tiles as at the point before.
+      let [lastWest, lastEast, lastNorth, lastSouth] = [-1, -1, -1, -1];
       for (let q = first; q <= p; q++) {
-        for (const dx of [-10, 10]) {
-          for (const dy of [-10, 10]) {
-            const key = `${Math.floor((xy[q * 2]! + dx) / SIZE)}/${Math.floor((xy[q * 2 + 1]! + dy) / SIZE)}`;
-            const there = streetsIn.get(key);
+        const [west, east] = [Math.floor((xy[q * 2]! - 10) / SIZE), Math.floor((xy[q * 2]! + 10) / SIZE)];
+        const [north, south] = [Math.floor((xy[q * 2 + 1]! - 10) / SIZE), Math.floor((xy[q * 2 + 1]! + 10) / SIZE)];
+        if (west === lastWest && east === lastEast && north === lastNorth && south === lastSouth) continue;
+        [lastWest, lastEast, lastNorth, lastSouth] = [west, east, north, south];
+        for (let x = west; x <= east; x++) {
+          for (let y = north; y <= south; y++) {
+            const there = streetsIn.get(tileKey(x, y));
             if (there) there.add(street);
-            else streetsIn.set(key, new Set([street]));
+            else streetsIn.set(tileKey(x, y), new Set([street]));
           }
         }
       }
@@ -287,6 +322,39 @@ function trim(square: Float32Array, margin: number): Float32Array {
   return out;
 }
 
+/** Lets the messages that have come in be read before the next piece of heavy work. */
+const { port1: bell, port2: rope } = new MessageChannel();
+const breathing: (() => void)[] = [];
+bell.onmessage = () => breathing.shift()!();
+const breathe = () => new Promise<void>((resolve) => {
+  breathing.push(resolve);
+  rope.postMessage(null);
+});
+
+/** What's out of view waits until nothing in view does, or the houses there would have to. */
+const later = new Map<string, () => Promise<void>>();
+let urgent = 0;
+let busy = false;
+async function goOn(): Promise<void> {
+  if (busy) return;
+  busy = true;
+  while (urgent === 0 && later.size) {
+    const [tile, answer] = later.entries().next().value!;
+    later.delete(tile);
+    await answer();
+  }
+  busy = false;
+}
+async function first<T>(work: () => Promise<T>): Promise<T> {
+  urgent++;
+  try {
+    return await work();
+  } finally {
+    urgent--;
+    void goOn();
+  }
+}
+
 const landTile = remember(async (z, x, y): Promise<Land> => {
   const around = await Promise.all(Array.from({ length: 9 }, (_, i) => sourceTile(z, x + (i % 3) - 1, y + Math.floor(i / 3) - 1)));
   const size = SIZE + MARGIN * 2;
@@ -298,6 +366,7 @@ const landTile = remember(async (z, x, y): Promise<Land> => {
       raw[row * size + column] = around[Math.floor(v / SIZE) * 3 + Math.floor(u / SIZE)]![(v % SIZE) * SIZE + (u % SIZE)]!;
     }
   }
+  await breathe();
   return levelLand(raw, size, z === LAND_ZOOM ? (await shores)[0](x * SIZE - MARGIN, y * SIZE - MARGIN, size) : undefined);
 }, 12);
 
@@ -320,9 +389,10 @@ const groundTile = remember(async (z, x, y): Promise<Float32Array> => {
 const laidTile = remember(async (_, x, y): Promise<Ground> => {
   const land = await landTile(LAND_ZOOM, x >> 1, y >> 1);
   const start = (tile: number) => MARGIN + ((tile & 1) * SIZE - GROUND_MARGIN) / 2;
-  const here = [...streetsIn.get(`${x}/${y}`) ?? []];
+  const here = [...streetsIn.get(tileKey(x, y)) ?? []];
   const [left, top, size] = [x * SIZE - GROUND_MARGIN, y * SIZE - GROUND_MARGIN, LAID_SIZE];
   const low = (await shores)[1](left, top, size);
+  await breathe();
   const ground = layGround(land, start(x), start(y), size, here, cut, underIn.get(`${x}/${y}`) ?? [], left, top, low);
   for (const by of await rebuilt) putRebuilt(ground, by, left * CLOSER, top * CLOSER, size, CLOSER, cut);
   return ground;
@@ -347,12 +417,14 @@ async function closeTile(x: number, y: number): Promise<Float32Array> {
 
 const reply = (message: GroundReply) => self.postMessage(message);
 
-function openChannel(name: string): void {
+/** All the workers hear every question, and one of them answers. */
+function openChannel(name: string, share: number, of: number): void {
   const channel = new BroadcastChannel(name);
   channel.onmessage = async ({ data }: MessageEvent<ChannelRequest | ChannelReply>) => {
     if (!("z" in data)) return;
     const { id, z, x, y } = data;
-    channel.postMessage(await groundTile(z, x, y).then(
+    if (makerOf(z, x, y, of) !== share) return;
+    channel.postMessage(await first(() => groundTile(z, x, y)).then(
       (heights): ChannelReply => ({ id, heights }),
       (error): ChannelReply => ({ id, error: String(error) }),
     ));
@@ -365,11 +437,21 @@ self.onmessage = async ({ data }: MessageEvent<GroundRequest>) => {
     takeUnder(data.under);
     return takeStreets([...await others, ...data.beds.map(bedLine)], data.streets);
   }
-  if ("channel" in data) return openChannel(data.channel);
-  const { id, z, x, y } = data;
-  try {
-    reply({ id, tile: await groundTile(z, x, y) });
-  } catch (error) {
-    reply({ id, error: String(error) });
+  if ("channel" in data) return openChannel(data.channel, data.share, data.of);
+  if ("warm" in data) {
+    const { warm: z, x, y } = data;
+    // Asked for already, while it was out of view.
+    const answer = later.get(`${z}/${x}/${y}`);
+    if (answer) {
+      later.delete(`${z}/${x}/${y}`);
+      return first(answer);
+    }
+    // Whoever asks for it hears of any error.
+    return void (z === LAND_ZOOM ? landTile(z, x, y) : first(() => groundTile(z, x, y))).catch(() => {});
   }
+  const { id, z, x, y } = data;
+  const answer = () => groundTile(z, x, y).then((tile) => reply({ id, tile }), (error) => reply({ id, error: String(error) }));
+  if (!data.later) return first(answer);
+  later.set(`${z}/${x}/${y}`, answer);
+  return goOn();
 };
