@@ -72,7 +72,8 @@ function parseAlerts(buffer: Buffer, network: Network): Alert[] {
       if (station !== undefined) stations.add(station);
       const tripId = informed.trip?.tripId;
       if (tripId) {
-        const date = informed.trip?.startDate ?? network.serviceDate;
+        // SL leaves the date out, which reads as an empty string.
+        const date = informed.trip?.startDate || network.serviceDate;
         const trip = trips.get(`${tripId}/${date}`);
         if (trip !== undefined) {
           tripIds.add(trip);

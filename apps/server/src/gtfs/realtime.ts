@@ -58,7 +58,7 @@ function parseDelays(buffer: Buffer, network: Network): Delays {
     const update = entity.tripUpdate;
     const descriptor = update?.trip;
     if (!update || !descriptor?.tripId) continue;
-    const id = index.get(`${descriptor.tripId}/${descriptor.startDate ?? network.serviceDate}`);
+    const id = index.get(`${descriptor.tripId}/${descriptor.startDate || network.serviceDate}`);
     if (id === undefined) continue;
 
     if (descriptor.scheduleRelationship === TripDescriptor.ScheduleRelationship.CANCELED) {

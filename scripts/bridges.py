@@ -29,6 +29,7 @@ ABOVE_M = 0.12
 BESIDE_M = 22
 SMALLEST_M = 10
 RAILS = "apps/web/src/data/rails.json"
+TRAMS = "apps/web/src/data/trams.json"
 NEAR_METRO_M, NEAR_TRAINS_M = 90, 12
 # Streets pass at least this far above its rails.
 OVER_METRO_M = 5.6
@@ -107,10 +108,11 @@ def in_gamla_stan(row):
 
 
 def rails():
-    """The other trains' tracks in the open (rail.py), like the metro's rows."""
-    out = []
-    with open(RAILS) as f:
-        found = json.load(f)["tracks"]
+    """The tracks of all but the metro in the open (rail.py and trams.py), like the metro's rows."""
+    out, found = [], []
+    for name in (RAILS, TRAMS):
+        with open(name) as f:
+            found += json.load(f)["tracks"]
     for width, *steps in found:
         spots = np.cumsum(np.array(steps).reshape(-1, 3), axis=0) / (1e6, 1e6, 100)
         out.append([METRO, width, *map(float, spots.ravel())])

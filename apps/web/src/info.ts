@@ -41,7 +41,7 @@ function alertTile(alert: Alert): string {
 }
 
 /** Shown when hovering a station's warning icon. SL's headers are terse, so the kind comes first. */
-export function warningTooltipHtml(station: string, alerts: Alert[]): string {
+export function warningTooltipHtml(title: string, alerts: Alert[], hint: string): string {
   const items = alerts
     .slice(0, TOOLTIP_ALERTS_SHOWN)
     .map((a) => `<li class="alert-row${a.acute ? " is-acute" : ""}">
@@ -51,9 +51,9 @@ export function warningTooltipHtml(station: string, alerts: Alert[]): string {
     .join("");
   const more = alerts.length - TOOLTIP_ALERTS_SHOWN;
   return `<div class="map-tooltip">
-      <strong>${escapeHtml(station)}</strong>
+      <strong>${escapeHtml(title)}</strong>
       <ul>${items}</ul>
-      <span class="map-tooltip__hint">${more > 0 ? `${more} till. ` : ""}Klicka för detaljer</span>
+      <span class="map-tooltip__hint">${more > 0 ? `${more} till. ` : ""}${hint}</span>
     </div>`;
 }
 

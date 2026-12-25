@@ -9,7 +9,7 @@ last, together with the regional trains, ships and road ferries around them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.webp">
-  <img src="docs/hero-light.webp" alt="Metro trains, trams, buses and boats moving through central Stockholm in the morning rush, played at 90 times real speed" width="100%">
+  <img src="docs/hero-light.webp" alt="Metro trains, buses and boats moving between the houses around Gamla stan and Slussen, played at 20 times real speed" width="100%">
 </picture>
 
 Built with TypeScript, Node, Mapbox GL and deck.gl, on open data from
@@ -38,7 +38,7 @@ Houses standing on the track are left out along the way.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ride-dark.webp">
-  <img src="docs/ride-light.webp" alt="Riding behind a green line metro train on the bridge towards Slussen" width="100%">
+  <img src="docs/ride-light.webp" alt="Riding behind a green line metro train through Gamla stan, towards the bridge to Slussen" width="100%">
 </picture>
 
 ### Look closer
@@ -163,7 +163,7 @@ Browsers never talk to Trafiklab directly.
 
 Timetable and realtime data from SL via [Trafiklab](https://www.trafiklab.se).
 Train positions and ferry departures from [Trafikverket](https://data.trafikverket.se);
-streets, shorelines, ferry routes, railway lines and metro tracks from OpenStreetMap; ship positions from
+streets, shorelines, ferry routes and the tracks of trains, metro and trams from OpenStreetMap; ship positions from
 [AISStream](https://aisstream.io).
 Elevation: Lantmäteriet (CC0) by way of [Mapterhorn](https://mapterhorn.com).
 Building years, colors and roofs: [Bebyggelseregistret](https://www.raa.se), Riksantikvarieämbetet (CC0).

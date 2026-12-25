@@ -47,7 +47,7 @@ const SNAP_M = 14;
 const IN_LANE_M = 6;
 /** A road is drawn this much above the wider deck it lies on. */
 const LIFT_ROADS = liftAbove(0.1);
-/** Lidingöbanan is drawn well beside its new bridge, so trams reach further for the longest ones. */
+/** SL still draws Lidingöbanan on its old bridge, well beside the new one, so trams reach further for the longest ones. */
 const SNAP_LONG_M = 65;
 const LONG_M = 500;
 /** Points on a deck are at most this far apart, so lines follow its arch. */
@@ -82,9 +82,12 @@ const UNDER_EVERY_M = 4;
 const UNDER_END_M = 0.25;
 const UNDER_M = 1.2;
 const UNDER_FROM_M = 12;
-/** Tracks where they lie on the ground, as lon, lat and height: scripts/tracks.py and rail.py mark them with this width. */
+/** Tracks where they lie on the ground, as lon, lat and height: scripts/tracks.py, rail.py and trams.py mark them with this width. */
 const beds: Float32Array[] = [];
-/** The metro's and the trains' tracks in the open, as lon, lat and the rails' height. */
+/** The trams' tracks where they are laid in a street, which they lie as high as. */
+const streetRails: Point[][] = [];
+export const railsInStreets = (): readonly Point[][] => streetRails;
+/** The metro's, the trains' and the trams' tracks in the open, as lon, lat and the rails' height. */
 const openRails: Vertex[][] = [];
 export const railsInOpen = (): readonly Vertex[][] => openRails;
 /** The trains' platforms in the open, as outlines with the height of their top. */
@@ -93,6 +96,7 @@ export const trainPlatforms = (): readonly Vertex[][] => platforms;
 /** The ground is only dug out for trains in here: farther out it's enough that it's laid level under them. */
 const isInCity = ([lon, lat]: Vertex): boolean => lon > 17.9 && lon < 18.2 && lat > 59.2 && lat < 59.42;
 const ON_GROUND = -1;
+const IN_AIR = 0;
 /** The rails lie this much above the ground, which is dug out on either side of the track's middle. */
 const BED_M = 0.3;
 const BED_HALF_M = 3;
@@ -105,24 +109,29 @@ export const trackBeds = (): readonly Float32Array[] => beds;
 
 export async function loadBridges(): Promise<void> {
   if (faces.length) return;
-  const [{ default: bridges }, { default: rails }] = await Promise.all([import("./data/bridges.json"), import("./data/rails.json")]);
+  const [{ default: bridges }, { default: rails }, { default: trams }] = await Promise.all([
+    import("./data/bridges.json"), import("./data/rails.json"), import("./data/trams.json"),
+  ]);
   const later: (() => void)[] = [];
   const rows: { track: Track; width: number; points: Vertex[] }[] = (bridges as number[][]).map(([track, width, ...flat]) => {
     const points: Vertex[] = [];
     for (let i = 0; i < flat.length; i += 3) points.push([flat[i]!, flat[i + 1]!, flat[i + 2]!]);
     return { track: track!, width: width!, points };
   });
-  for (const row of rails.tracks) rows.push({ track: Track.Rail, width: row[0]!, points: unpack(row) });
-  for (const row of rails.platforms) platforms.push(unpack(row));
-  for (const row of rails.bridges) rows.push({ track: Track.Span, width: row[0]!, points: unpack(row) });
+  for (const [track, file] of [[Track.Rail, rails], [Track.Tram, trams]] as const) {
+    for (const row of file.tracks) rows.push({ track, width: row[0]!, points: unpack(row) });
+    for (const row of file.platforms) platforms.push(unpack(row));
+    for (const row of file.bridges) rows.push({ track: Track.Span, width: row[0]!, points: unpack(row) });
+  }
+  for (const row of trams.streets) streetRails.push(unpack(row).map(([lon, lat]) => [lon, lat]));
   for (const [deck, { track, width, points }] of rows.entries()) {
     const length = points.reduce((sum, b, i) => sum + (i ? Math.hypot((b[0] - points[i - 1]![0]) * M_LON, (b[1] - points[i - 1]![1]) * M_LAT) : 0), 0);
-    const reach = track === Track.Tram && length > LONG_M ? SNAP_LONG_M : SNAP_M;
+    const reach = track === Track.Tram && width === IN_AIR && length > LONG_M ? SNAP_LONG_M : SNAP_M;
     points.forEach((b, i) => i && index({ a: points[i - 1]!, b, track, reach, inLane: Math.max(IN_LANE_M, Math.abs(width) / 2), half: Math.max(0, width) / 2, deck }));
     if (track === Track.Road || track >= Track.Walk) clearUnder(points, Math.abs(width) / 2);
-    if (track === Track.Metro || track === Track.Rail) {
+    if (track === Track.Metro || track === Track.Rail || track === Track.Tram) {
       openRails.push(points);
-      if (width === ON_GROUND) layBed(points, track === Track.Metro ? BED_HALF_M : isInCity(points[0]!) ? YARD_HALF_M : 0);
+      if (width === ON_GROUND) layBed(points, track !== Track.Rail ? BED_HALF_M : isInCity(points[0]!) ? YARD_HALF_M : 0);
       continue;
     }
     later.push(() => build(points, width, track === Track.Road ? "deck" : track === Track.Walk || track === Track.Gold ? "walk" : "track", track === Track.Gold ? "gold" : "side", deck));
@@ -307,8 +316,8 @@ function nearest([lon, lat]: Readonly<PathPoint>, kind: Traffic, reach: number, 
     // Tracks of different kinds share bridges here and there, but a line's own kind
     // comes first: others can be a level up or down. Roads and tracks don't mix.
     if (track >= Track.Walk || (track === Track.Road) !== (own === Track.Road) || (best?.own && track !== own)) continue;
-    // The metro and the commuter trains are on their real tracks, and never on each other's.
-    if ((kind === "metro" || kind === "rail") && track !== own) continue;
+    // SL's trains are on their real tracks, and never on each other's.
+    if ((kind === "metro" || kind === "rail" || kind === "tram") && track !== own) continue;
     const [dx, dy] = [(b[0] - a[0]) * M_LON, (b[1] - a[1]) * M_LAT];
     const [px, py] = [(lon - a[0]) * M_LON, (lat - a[1]) * M_LAT];
     const length = Math.hypot(dx, dy);
@@ -332,7 +341,7 @@ export function surfaceAt(point: PathPoint, kind?: Traffic): number {
   const deck = kind && onDeck(point, kind)[2];
   if (deck === undefined) return ground;
   // The tracks' bed goes in under higher ground at a tunnel's mouth.
-  return kind === "metro" || kind === "rail" || kind === "regional" ? deck * groundScale() : Math.max(ground, deck * groundScale());
+  return kind !== "bus" && kind !== "ferry" ? deck * groundScale() : Math.max(ground, deck * groundScale());
 }
 
 /** A position with the height of the bridge it's on, for deck.gl's layers. */

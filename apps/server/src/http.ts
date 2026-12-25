@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import { currentAlerts } from "./gtfs/alerts.js";
 import { currentDelays } from "./gtfs/realtime.js";
@@ -58,10 +58,11 @@ export function startHttpServer(getNetwork: () => Network, port: number, webDir:
   let prepared = prepare(getNetwork());
   const web = webApp(webDir);
 
-  const server = createServer((req, res) => {
+  const answer = (req: IncomingMessage, res: ServerResponse): void => {
     if (prepared.network !== getNetwork()) prepared = prepare(getNetwork());
     const { network } = prepared;
-    const url = new URL(req.url ?? "/", "http://localhost");
+    // Added to the host rather than resolved against it: "//" is a path here, not another host.
+    const url = new URL(`http://localhost${req.url ?? "/"}`);
 
     if (url.pathname === "/api/network") {
       if (req.headers["if-none-match"] === prepared.etag) {
@@ -165,8 +166,20 @@ export function startHttpServer(getNetwork: () => Network, port: number, webDir:
       return sendGzippedJson(res, gzipSync(JSON.stringify({ serviceDate, ...details })), "no-cache");
     }
 
-    if (web?.(req, res)) return;
+    if (web?.(req, res, url.pathname)) return;
     res.writeHead(404, { "Content-Type": "text/plain" }).end("Not found");
+  };
+
+  const server = createServer((req, res) => {
+    try {
+      answer(req, res);
+    } catch (err) {
+      // One odd request must never take the server down.
+      const badUrl = err instanceof TypeError && "code" in err && err.code === "ERR_INVALID_URL";
+      if (!badUrl) console.error(err);
+      if (res.headersSent) res.destroy();
+      else res.writeHead(badUrl ? 400 : 500, { "Content-Type": "text/plain" }).end(badUrl ? "Bad request" : "Server error");
+    }
   });
 
   server.listen(port, () =>

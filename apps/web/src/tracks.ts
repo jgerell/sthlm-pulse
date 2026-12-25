@@ -2,11 +2,12 @@
 // ones at their real height (scripts/tracks.py and rail.py), on the ground, in cuttings and on
 // bridges. The metro's stations and the crossing at Gamla stan have tracks of their own
 // (stations.ts), so these stop there.
+import { PathLayer } from "@deck.gl/layers";
 import { SimpleMeshLayer } from "@deck.gl/mesh-layers";
 import { earcut } from "@math.gl/polygon";
-import { railsInOpen, trainPlatforms } from "./bridges";
+import { railsInOpen, railsInStreets, trainPlatforms } from "./bridges";
 import type { Light } from "./daylight";
-import { groundScale } from "./ground";
+import { groundLift, groundScale } from "./ground";
 import type { Mesh } from "./models";
 import { BALLAST, EVEN_LIGHT, PAINTED, SLEEPER, SLEEPER_EVERY_M, STATIONS_FROM_ZOOM, STEEL, stationLanes } from "./stations";
 
@@ -27,6 +28,9 @@ const FOOT_DOWN_M = 1.2;
 const PLATFORM_DOWN_M = 1.6;
 const PLATFORM: RGB = [0.8, 0.79, 0.77];
 const PLATFORM_SIDE: RGB = [0.62, 0.61, 0.6];
+/** The rails' middle is this far from the track's, and each is this wide. */
+const RAIL_M = 1;
+const RAIL_WIDE_M = 0.18;
 /** This close to a station's track, it's that one. */
 const SAME_M = 1.5;
 /** Sleepers are thinner than a pixel from further off, where they would only flicker. */
@@ -214,7 +218,7 @@ function build({ middle, reach, pieces, platforms }: Cell): { bed: Mesh; sleeper
     strip(bed, 0, 1, -BED_M, BED_M, BALLAST, -0.15);
     strip(bed, 0, 1, -FOOT_M, -BED_M, BALLAST, -FOOT_DOWN_M, -0.15);
     strip(bed, 0, 1, BED_M, FOOT_M, BALLAST, -0.15, -FOOT_DOWN_M);
-    for (const side of [-1, 1]) strip(bed, 0, 1, side - 0.09, side + 0.09, STEEL, 0.05);
+    for (const side of [-RAIL_M, RAIL_M]) strip(bed, 0, 1, side - RAIL_WIDE_M / 2, side + RAIL_WIDE_M / 2, STEEL, 0.05);
     for (let n = 0; n < here; n++) strip(sleepers, n / here, (n + 0.36) / here, -1.7, 1.7, SLEEPER, -0.06);
   }
   return { bed: bed.mesh(), sleepers: sleepers.mesh() };
@@ -231,7 +235,18 @@ export interface View {
   place: object;
 }
 
-export function trackLayers({ light, zoom, center, reach, ride, place }: View): SimpleMeshLayer[] {
+let inStreets: [number, number][][] | null = null;
+
+/** Both rails of the tracks laid in streets, with points often enough to follow the ground. */
+function streetRails(): [number, number][][] {
+  return railsInStreets().flatMap((track) => {
+    const spots = spotsOf(track.map((p): Vec => [...toMeters(p), 0]));
+    return [-RAIL_M, RAIL_M].map((side) => spots.map(({ at, right }): [number, number] =>
+      [(at[0] + right[0] * side) / M_LON, (at[1] + right[1] * side) / M_LAT]));
+  });
+}
+
+export function trackLayers({ light, zoom, center, reach, ride, place }: View): (SimpleMeshLayer | PathLayer<[number, number][]>)[] {
   const share = (value: number) => Math.min(1, Math.max(0, value));
   const shown = ride ? 1 : share((zoom - STATIONS_FROM_ZOOM) / FADE_ZOOM + 1);
   if (shown === 0 || groundScale() === 0) return [];
@@ -243,7 +258,19 @@ export function trackLayers({ light, zoom, center, reach, ride, place }: View): 
     .map((cell) => ({ cell, away: Math.max(0, Math.hypot(cell.middle[0] - x, cell.middle[1] - y) - cell.reach) }))
     .filter(({ away }) => away < reach + AHEAD_M)
     .sort((a, b) => a.away - b.away);
-  const layers: SimpleMeshLayer[] = [];
+  const layers: (SimpleMeshLayer | PathLayer<[number, number][]>)[] = [new PathLayer<[number, number][]>({
+    id: "street-rails",
+    ...place,
+    data: (inStreets ??= streetRails()),
+    extensions: groundLift,
+    getPath: (d) => d,
+    getWidth: RAIL_WIDE_M,
+    widthUnits: "meters",
+    getColor: STEEL.map((c, i) => c * PAINTED[light][i]!) as Vec,
+    opacity: shown,
+    parameters: { depthCompare: "always", depthWriteEnabled: false },
+    updateTriggers: { getColor: light },
+  })];
   let built = false;
   for (const { cell, away } of near) {
     const sleepers = share((SLEEPERS_WITHIN_M - away) / SLEEPERS_FADE_M) * (ride ? 1 : share((zoom - SLEEPERS_FROM_ZOOM) / FADE_ZOOM));

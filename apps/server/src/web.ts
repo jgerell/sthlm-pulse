@@ -40,7 +40,7 @@ interface WebFile {
  * the houses for a day, and everything else is revalidated with its ETag. Returns null when there is no build, as in
  * development, where Vite serves the app.
  */
-export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse) => boolean) | null {
+export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse, pathname: string) => boolean) | null {
   if (!existsSync(join(dir, "index.html"))) return null;
 
   const files = new Map<string, WebFile>();
@@ -65,9 +65,8 @@ export function webApp(dir: string): ((req: IncomingMessage, res: ServerResponse
   };
   walk(dir);
 
-  return (req, res) => {
+  return (req, res, pathname) => {
     if (req.method !== "GET" && req.method !== "HEAD") return false;
-    const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     const file = files.get(pathname === "/" ? "/index.html" : pathname);
     if (!file) return false;
     const headers = { "Cache-Control": file.cacheControl, ETag: file.etag, Vary: "Accept-Encoding" };

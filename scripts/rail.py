@@ -235,7 +235,7 @@ def steps(kind, line):
     return out
 
 
-def platforms_of(stops, found):
+def platforms_of(stops, found, others=("subway", "tram", "bus", "light_rail"), above=PLATFORM_M):
     """The trains' platforms in the open, each corner as high as the track beside it."""
     rails = Cells(15)
     for points, _, _, up in found:
@@ -245,7 +245,7 @@ def platforms_of(stops, found):
     out = []
     for e in stops:
         tags = e["tags"]
-        if e["type"] != "way" or any(tags.get(k) == "yes" for k in ("subway", "tram", "bus", "light_rail")):
+        if e["type"] != "way" or any(tags.get(k) == "yes" for k in others):
             continue
         line = [meters((p["lon"], p["lat"])) for p in e["geometry"]]
         if len(line) < 2:
@@ -263,11 +263,12 @@ def platforms_of(stops, found):
             continue
         ups = sorted(v[2] for v in beside if v)
         middle = ups[len(ups) // 2]
-        out.append([(*p, (v[2] if v and abs(v[2] - middle) < 3 else middle) + PLATFORM_M) for p, v in zip(ring, beside)])
+        out.append([(*p, (v[2] if v and abs(v[2] - middle) < 3 else middle) + above) for p, v in zip(ring, beside)])
     return out
 
 
-def write_rails(found, platforms):
+def write_rails(found, platforms, file="rails.json", **more):
+    """`more` goes into the file as it is."""
     rows, spans = [], []
     for points, _, kinds, rails in found:
         for kind, a, b in runs([None if np.isnan(up) else "ground" if kind in ("open", "dug") else kind for kind, up in zip(kinds, rails)]):
@@ -280,14 +281,14 @@ def write_rails(found, platforms):
             rows.append(steps(ON_GROUND if kind == "ground" else IN_AIR, needed(line, 0.2, 0.08, 90)))
             if kind == "bridge":
                 spans.append(steps(tracks.SPAN_WIDTH_M, needed([(x, y, z - tracks.BELOW_RAILS_M) for x, y, z in line], 0.12, 0.08, 60)))
-    (DATA / "rails.json").write_text(json.dumps({"tracks": rows, "bridges": spans, "platforms": [steps(0, line) for line in platforms]}, separators=(",", ":")) + "\n")
-    print(len(rows), "tracks,", sum(len(r) // 3 for r in rows), "points,", len(spans), "bridges,", len(platforms), "platforms,", (DATA / "rails.json").stat().st_size // 1000, "kB")
+    (DATA / file).write_text(json.dumps({"tracks": rows, "bridges": spans, "platforms": [steps(0, line) for line in platforms], **more}, separators=(",", ":")) + "\n")
+    print(len(rows), "tracks,", sum(len(r) // 3 for r in rows), "points,", len(spans), "bridges,", len(platforms), "platforms,", (DATA / file).stat().st_size // 1000, "kB")
 
 
-def write_tunnels(found):
+def write_tunnels(found, names=("rail", "city")):
     """The tunnels at the heights they had, but on the real tracks and with their mouths where the tracks outside are."""
     tunnels = json.loads((DATA / "tunnels.json").read_text())
-    old = {kind: Cells(60) for kind in ("rail", "city")}
+    old = {kind: Cells(60) for kind in names}
     for kind, cells in old.items():
         for flat in tunnels[kind]:
             spots = [(*meters(flat[i:i + 2]), flat[i + 2]) for i in range(0, len(flat), 3)]
@@ -295,7 +296,7 @@ def write_tunnels(found):
                 pieces = max(1, math.ceil(math.dist(a[:2], b[:2]) / 10))
                 for n in range(pieces + 1):
                     cells.add([a[k] + (b[k] - a[k]) * n / pieces for k in (0, 1)], a[2] + (b[2] - a[2]) * n / pieces)
-    out, unknown = {"rail": [], "city": []}, 0
+    out, unknown = {name: [] for name in names}, 0
     for points, tags, kinds, rails in found:
         for kind, a, b in runs(kinds):
             if kind != "tunnel" or b - a < 3:

@@ -1908,6 +1908,28 @@ button.departure:hover {
   transition: opacity 0.8s ease;
 }
 
+.loading > span {
+  max-width: 34ch;
+  padding: 0 24px;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.loading__retry {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(var(--tint-rgb), 0.06);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.loading__retry:hover {
+  background: rgba(var(--tint-rgb), 0.12);
+}
+
 .loading.is-hidden {
   opacity: 0;
   visibility: hidden;
@@ -2201,7 +2223,8 @@ button.departure:hover {
     left: 12px;
     right: 12px;
     width: auto;
-    max-height: calc(100dvh - 74px - 330px);
+    /* Room for some of the map between it and the player. */
+    max-height: max(230px, calc(100dvh - 74px - 420px));
     min-height: 120px;
   }
 

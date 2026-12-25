@@ -66,6 +66,10 @@ const PARKS = "#82925f";
 /** Flagstones and concrete. */
 const PAVING = "#cac8c2";
 const ROCK = "#a39f95";
+/** Runways, and the concrete the planes stand on. */
+const ASPHALT = "#8d8c90";
+const APRON = "#b5b3b2";
+const AIRFIELD = "#b3ba9c";
 /** The ground around the railway. */
 const GRAVEL = "#aca69c";
 
@@ -181,6 +185,20 @@ function addGround(map: MapboxMap): void {
       id: "cover", type: "fill", source: "cover", minzoom: 13, filter: ["!=", ["get", "kind"], "district"],
       paint: { "fill-color": ["match", ["get", "kind"], "rock", ROCK, "yard", GRAVEL, PAVING], "fill-opacity": near(13, 14) },
     },
+    // Mapbox has the airports' fields in yellow, and the yards and parks have covered their asphalt.
+    {
+      id: "airfields", type: "fill", "source-layer": "landuse", filter: ["==", ["get", "class"], "airport"],
+      paint: { "fill-color": ["interpolate", ["linear"], ["zoom"], 12, AIRFIELD, 15, YARDS] },
+    },
+    {
+      id: "aprons", type: "fill", "source-layer": "aeroway", minzoom: 12, filter: ["==", ["geometry-type"], "Polygon"],
+      paint: { "fill-color": ["match", ["get", "type"], "runway", ASPHALT, "taxiway", ASPHALT, APRON], "fill-opacity": near(12, 13) },
+    },
+    ...[["taxiway", 18], ["runway", 45]].map(([type, wide]) => ({
+      id: `${type}s`, type: "line", "source-layer": "aeroway", minzoom: 12, layout: { "line-cap": "butt", "line-join": "round" },
+      filter: ["all", ["==", ["geometry-type"], "LineString"], ["==", ["get", "type"], type]],
+      paint: { "line-color": ASPHALT, "line-width": metersWide(wide as number), "line-opacity": near(12, 13) },
+    })),
     texture("grain"),
     { id: "water", type: "fill", "source-layer": "water", minzoom: 13, paint: { "fill-color": GROUND.colorWater } },
   ];
